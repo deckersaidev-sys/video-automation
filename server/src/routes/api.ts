@@ -8,7 +8,7 @@ import { AppDb, getGlobalPause, setGlobalPause } from "../db/database.js";
 import { appendAudit, approveJobManually, registerAndEvaluateJob, rejectJob } from "../services/approvalRamp.js";
 import { sanitizeForFacebook } from "../services/captionSanitizer.js";
 import { evaluateExperiments } from "../services/experimentEngine.js";
-import { computeSeriesScoreboard, evaluateCollaborations, findLongformCandidates } from "../services/growthManager.js";
+import { channelGrowthScorecards, collaborationSuggestions, computeSeriesScoreboard, evaluateCollaborations, findLongformCandidates } from "../services/growthManager.js";
 import { checkAndRefreshTokens, decryptToken, encryptToken } from "../services/oauthMonitor.js";
 import {
   debugMetaToken,
@@ -934,7 +934,8 @@ export function registerApiRoutes(
 
   app.get("/api/growth", async () => {
     return {
-      collab_alerts: db.prepare(`SELECT * FROM collab_alerts ORDER BY id DESC LIMIT 50`).all(),
+      collab_alerts: collaborationSuggestions(db, configs),
+      scorecards: channelGrowthScorecards(db, configs),
       longform_candidates: findLongformCandidates(db),
       trend_ideas: db.prepare(`SELECT * FROM trend_ideas WHERE status <> 'archived' ORDER BY id DESC LIMIT 120`).all(),
       audit_tail: db.prepare(`SELECT * FROM approval_audit ORDER BY id DESC LIMIT 50`).all(),
@@ -973,7 +974,7 @@ export function registerApiRoutes(
       body.stayed_to_watch,
       now
     );
-    if (body.age_hours >= 40) {
+    if (body.platform === "youtube" && Math.abs(body.age_hours - 48) <= 4) {
       const subsPer1k = body.views > 0 ? Number(((body.subs_gained / body.views) * 1000).toFixed(2)) : 0;
       db.prepare(
         `UPDATE experiments_log SET views_48h = ?, avg_pct_viewed = ?, stayed_to_watch = ?, subs_gained = ?, subs_per_1k = ?, updated_at = ?

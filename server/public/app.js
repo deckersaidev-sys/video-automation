@@ -501,36 +501,99 @@ function renderCalendar() {
 }
 
 function renderGrowth() {
+  const number = (value) => {
+    if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return null;
+    const n = Number(value);
+    return Number.isFinite(n) ? n : null;
+  };
+  const missing = '<span aria-label="Not available">&mdash;</span>';
+  const metric = (value, decimals = 0, suffix = "") => {
+    const n = number(value);
+    return n === null ? missing : esc(n.toLocaleString(undefined, { maximumFractionDigits: decimals }) + suffix);
+  };
+  const channel = (slug) => state.channels.find((c) => c.slug === slug || c.channel_slug === slug);
+
+  const rangeEl = document.getElementById("growth-scorecard-range");
+  const scoreEl = document.getElementById("growth-scorecards");
+  const renderScorecard = () => {
+    const period = rangeEl.value === "7d" ? "7d" : "24h";
+    const label = period === "7d" ? "7 days" : "24 hours";
+    const rows = state.growth?.scorecards?.[period];
+    const hasMeasurements = Array.isArray(rows) && rows.some(row => row.videos > 0);
+    scoreEl.innerHTML = hasMeasurements
+      ? '<table><thead><tr>' +
+        '<th scope="col">Channel</th><th scope="col">Videos</th><th scope="col">Views</th>' +
+        '<th scope="col">Avg. viewed</th><th scope="col">Subscribers gained</th>' +
+        '</tr></thead><tbody>' +
+        rows.map((row) =>
+          '<tr><td>' + esc(row.brand_name || channel(row.channel_slug)?.brand_name || row.channel_slug || "Unknown channel") +
+          '</td><td>' + metric(row.videos) + '</td><td>' + metric(row.views) +
+          '</td><td>' + metric(row.avg_pct_viewed, 1, "%") + '</td><td>' + metric(row.subs_gained) + '</td></tr>'
+        ).join("") + '</tbody></table>'
+      : '<p class="panel-desc">Waiting for YouTube snapshots at ' + label + '.</p>';
+  };
+  rangeEl.onchange = renderScorecard;
+  renderScorecard();
+
   const expEl = document.getElementById("experiments-list");
   const exps = state.experiments?.experiments || [];
-  expEl.innerHTML = exps
-    .map((e) => {
-      const armHtml = Object.entries(e.stats || {})
-        .map(
-          ([k, st]) =>
-            `<div class="notice-box"><strong>Arm ${esc(k)}</strong> (${esc(st.label)}) — Tagged: ${st.total_tagged}, 48h Measured: ${st.measured_48h}, Median Views: ${st.median_views_48h ?? "—"}, Subs/1K: ${st.median_subs_per_1k ?? "—"}</div>`
-        )
-        .join("");
-      return `<div><strong>${esc(e.id)}</strong> · ${esc(e.channel_slug)} (${esc(e.variable)}) <span class="status-tag">${esc(e.recommendation)}</span>${armHtml}</div>`;
-    })
-    .join("");
+  expEl.innerHTML = exps.length ? exps.map((e) => {
+    const arms = Object.entries(e.stats || {});
+    const primaryMetric = e.metric_label || "Median YouTube views near 48 hours";
+    const varied = e.varied_dimension || e.variable || "Not specified";
+    let result = "Too early to call";
+    // Keep the public verdict conservative if the configured arms disagree.
+
+    const measured = arms.map(([key, st]) => ({
+      key,
+      count: number(st.measured_48h),
+      median: number(st.median_views_48h),
+    }));
+    const known = measured.length >= 2 && measured.every((a) => a.count >= 6 && a.median !== null && a.median > 0);
+    if (known && typeof e.recommendation === "string") {
+      const winner = measured.find((a) => e.recommendation === "adopt_" + a.key);
+      if (winner && measured.every((a) => a === winner || winner.median >= a.median * 1.5)) {
+        result = "Arm " + winner.key + " leads";
+      } else if (e.recommendation === "no_difference" && measured.every((a) => a.count >= 10)) {
+        const medians = measured.map((a) => a.median);
+        if (Math.max(...medians) < Math.min(...medians) * 1.5) result = "No clear difference";
+      }
+    }
+    const armHtml = arms.map(([key, st]) =>
+      '<div class="notice-box"><strong>Arm ' + esc(key) + '</strong>' +
+      (st.label ? ' (' + esc(st.label) + ')' : '') + '<br>Tagged: ' + metric(st.total_tagged) +
+      ' &middot; Measured at 48h: ' + metric(st.measured_48h) +
+      ' &middot; Median views: ' + metric(st.median_views_48h, 1) +
+      ' &middot; Subs/1K: ' + metric(st.median_subs_per_1k, 2) + '</div>'
+    ).join("");
+    return '<div><strong>' + esc(e.id) + '</strong> &middot; ' +
+      esc(channel(e.channel_slug)?.brand_name || e.channel_slug) +
+      ' <span class="status-tag">' + esc(result) + '</span>' +
+      '<div class="panel-desc">Primary metric: ' + esc(primaryMetric) +
+      '<br>What varies: ' + esc(varied) + '</div>' + armHtml + '</div>';
+  }).join("") : '<p class="panel-desc">No active A/B experiments.</p>';
 
   const colEl = document.getElementById("collabs-list");
   const collabs = state.growth?.collab_alerts || [];
-  colEl.innerHTML = collabs.length
-    ? collabs
-        .map(
-          (c) => `
-        <div class="notice-box">
-          <strong>${esc(c.source_channel_slug)}</strong> beat median (${c.views_24h} vs ${c.channel_median_24h}) &rarr; Invite <strong>${esc(c.target_channel_slug)}</strong> on <code>${esc(c.content_id)}</code>
-          <div class="btn-group" style="margin-top:6px;">
-            <span class="status-tag">${esc(c.status)}</span>
-            ${c.status === "pending" ? `<button type="button" class="btn btn-secondary collab-done-btn" data-id="${c.id}">Mark Done</button>` : ""}
-          </div>
-        </div>`
-        )
-        .join("")
-    : `<p class="panel-desc">No pending collaboration alerts yet. Sync 24h metrics to trigger matches.</p>`;
+  colEl.innerHTML = collabs.length ? collabs.map((c) => {
+    const source = channel(c.source_channel_slug)?.brand_name || c.source_channel_slug;
+    const target = channel(c.target_channel_slug)?.brand_name || c.target_channel_slug;
+    const title = c.video_title || state.jobs.find((job) => job.content_id === c.content_id)?.title;
+    const subject = title ? '“' + title + '”' : (c.content_id ? 'the breakout video (' + c.content_id + ')' : 'the breakout video');
+    const idea = c.suggested_idea ||
+      "Make a two-part follow-up to " + subject + ": " + (source || "the source channel") +
+      " explains what viewers saw; " + (target || "the partner channel") + " shows a practical example.";
+    const hasBaseline = number(c.views_24h) !== null && number(c.channel_median_24h) !== null;
+    const reason = c.fit_reason ? esc(c.fit_reason) : hasBaseline
+      ? metric(c.views_24h) + " views vs. a channel median of " + metric(c.channel_median_24h) + "."
+      : "The alert was flagged for cross-channel review; no view comparison is available.";
+    return '<div class="notice-box"><strong>' + esc(source) + '</strong> &rarr; <strong>' + esc(target) +
+      '</strong><div><strong>Why:</strong> ' + reason + '</div><div><strong>Suggested video:</strong> ' +
+      esc(idea) + '</div><div class="btn-group" style="margin-top:6px;"><span class="status-tag">' +
+      esc(c.status) + '</span>' + (c.status === "pending"
+        ? '<button type="button" class="btn btn-secondary collab-done-btn" data-id="' + esc(c.id) + '">Mark Done</button>'
+        : '') + '</div></div>';
+  }).join("") : '<p class="panel-desc">No collaboration alerts yet. Sync 24h metrics to trigger matches.</p>';
 
   colEl.querySelectorAll(".collab-done-btn").forEach((b) => {
     b.addEventListener("click", async () => {
@@ -1072,6 +1135,7 @@ async function refreshAll() {
 document.addEventListener("DOMContentLoaded", () => {
   setupTabs();
   if (window.location.hash === "#channels") document.getElementById("tab-channels")?.click();
+  if (window.location.hash === "#growth") document.getElementById("tab-growth")?.click();
   if (window.location.hash === "#comments") document.getElementById("tab-comments")?.click();
   for (const [id, key] of [["comments-channel-filter", "channel"], ["comments-review-filter", "review"]]) {
     document.getElementById(id)?.addEventListener("change", event => {

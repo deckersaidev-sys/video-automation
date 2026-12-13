@@ -1,6 +1,83 @@
 import { AppConfigs } from "../config.js";
 import { AppDb } from "../db/database.js";
 
+type AgeSnapshot = {
+  channel_slug: string;
+  content_id: string;
+  age_hours: number;
+  views: number;
+  avg_pct_viewed: number;
+  subs_gained: number;
+};
+
+export function snapshotKey(channel: string, content: string) {
+  return JSON.stringify([channel, content]);
+}
+
+export function selectYouTubeSnapshots(db: AppDb, hours: number, tolerance: number): Map<string, AgeSnapshot> {
+  const rows = db.prepare(`SELECT channel_slug, content_id, age_hours, views, avg_pct_viewed, subs_gained
+    FROM analytics_snapshots WHERE platform='youtube' AND age_hours BETWEEN ? AND ?
+    ORDER BY ABS(age_hours - ?), captured_at DESC, id DESC`)
+    .all(hours - tolerance, hours + tolerance, hours) as AgeSnapshot[];
+  const selected = new Map<string, AgeSnapshot>();
+  for (const row of rows) {
+    const key = snapshotKey(row.channel_slug, row.content_id);
+    if (!selected.has(key)) selected.set(key, row);
+  }
+  return selected;
+}
+
+export function channelGrowthScorecards(db: AppDb, configs: AppConfigs) {
+  function atAge(hours: number, tolerance: number) {
+    const channels = new Map<string, AgeSnapshot[]>();
+    for (const sample of selectYouTubeSnapshots(db, hours, tolerance).values()) {
+      if (!channels.has(sample.channel_slug)) channels.set(sample.channel_slug, []);
+      channels.get(sample.channel_slug)!.push(sample);
+    }
+    return Object.entries(configs.channelsFile.channels).map(([slug, channel]) => {
+      const samples = channels.get(slug) || [];
+      const retention = samples.filter(sample => sample.avg_pct_viewed > 0 && sample.views > 0);
+      const retentionViews = retention.reduce((sum, sample) => sum + sample.views, 0);
+      return {
+        channel_slug: slug, brand_name: channel.brand_name, videos: samples.length,
+        views: samples.length ? samples.reduce((sum, sample) => sum + sample.views, 0) : null,
+        subs_gained: samples.length ? samples.reduce((sum, sample) => sum + sample.subs_gained, 0) : null,
+        avg_pct_viewed: retentionViews
+          ? Math.round(10 * retention.reduce((sum, sample) => sum + sample.avg_pct_viewed * sample.views, 0) / retentionViews) / 10
+          : null,
+        retention_videos: retention.length,
+      };
+    }).sort((a, b) => b.videos - a.videos || (b.views ?? -1) - (a.views ?? -1) || a.brand_name.localeCompare(b.brand_name));
+  }
+  return { "24h": atAge(24, 2), "7d": atAge(168, 12) };
+}
+
+export function collaborationSuggestions(db: AppDb, configs: AppConfigs) {
+  const pairings = configs.policy.collaborations?.legal_pairings || {};
+  const rows = db.prepare(`SELECT a.*, j.title AS video_title FROM collab_alerts a
+    LEFT JOIN jobs j ON j.content_id=a.content_id AND j.channel_slug=a.source_channel_slug
+    ORDER BY a.id DESC LIMIT 50`).all() as Array<any>;
+  return rows.map(alert => {
+    const source = configs.channelsFile.channels[alert.source_channel_slug];
+    const target = configs.channelsFile.channels[alert.target_channel_slug];
+    const pairing = Object.entries(pairings[alert.source_channel_slug] || {}).find(([, set]) =>
+      Array.isArray(set) && set.includes(alert.target_channel_slug));
+    const title = alert.video_title ? `“${alert.video_title}”` : "the original video's question";
+    const pitches: Record<string, [string, string]> = {
+      animals: ["The two channels share an animal-science angle.", `Turn ${title} into a two-part Short: show the animal behavior on Pets, then reveal how it works on CurioNila.`],
+      science_math: ["The science topic can move from a simple explanation to a visual demonstration.", `Use ${title} as Part 1, then make a 3D cutaway of the mechanism as Part 2.`],
+      en_3d: ["Both channels are set up for English-language visual explainers.", `Make a companion to ${title}: start with the result, then use a different camera angle to reveal the mechanism. Cross-link the two original cuts.`],
+      all: ["The source and target are an approved CurioNila pairing.", `Make a companion to ${title}: one channel shows the surprising behavior, the other explains the science behind it.`],
+    };
+    const [fit_reason, suggested_idea] = pitches[pairing?.[0] || ""] || [
+      "This is an existing channel pairing; double-check audience fit before producing.",
+      `Test a companion to ${title} that answers one follow-up question with a new visual demonstration.`,
+    ];
+    return { ...alert, source_name: source?.brand_name, target_name: target?.brand_name, fit_reason, suggested_idea };
+  });
+}
+
+
 function median(vals: number[]): number {
   if (vals.length === 0) return 0;
   const s = [...vals].sort((a, b) => a - b);
@@ -10,12 +87,7 @@ function median(vals: number[]): number {
 
 export function evaluateCollaborations(db: AppDb, configs: AppConfigs): any[] {
   const pairings = configs.policy.collaborations?.legal_pairings || {};
-  const snaps = db
-    .prepare(
-      `SELECT channel_slug, content_id, views, age_hours FROM analytics_snapshots
-       WHERE platform = 'youtube' AND age_hours >= 20 ORDER BY captured_at DESC`
-    )
-    .all() as Array<{ channel_slug: string; content_id: string; views: number; age_hours: number }>;
+  const snaps = selectYouTubeSnapshots(db, 24, 2).values();
 
   const byChannel: Record<string, Array<{ content_id: string; views: number }>> = {};
   for (const s of snaps) {

@@ -156,9 +156,23 @@
       <div class="panel-header">
         <div>
           <h2>Growth, A/B Experiments &amp; Collaborations</h2>
-          <p class="panel-desc">Automated arm tagging, 48h median evaluations, subs per 1,000 views scoreboard, and family Collaboration triggers.</p>
+          <p class="panel-desc">Compare recent channel performance, review A/B results, and decide which collaborations to try.</p>
         </div>
       </div>
+
+      <article class="card" aria-labelledby="growth-scorecards-heading">
+        <div class="panel-header">
+          <h3 id="growth-scorecards-heading">Channel scorecard</h3>
+          <label for="growth-scorecard-range">Video age
+            <select id="growth-scorecard-range" class="select-input">
+              <option value="24h">At 24 hours</option>
+              <option value="7d">At 7 days</option>
+            </select>
+          </label>
+        </div>
+        <p class="panel-desc">Compares available YouTube snapshots near the same video age. Missing metrics show a dash; zero means a recorded zero.</p>
+        <div id="growth-scorecards" class="table-wrap" aria-live="polite"></div>
+      </article>
 
       <div class="two-col">
         <article class="card">
@@ -282,6 +296,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="/app.js?v=idea-archive-1" type="module"></script>
+  <script src="/app.js?v=growth-scorecards-1" type="module"></script>
 </body>
 </html>

@@ -1,5 +1,6 @@
 import { AppConfigs } from "../config.js";
 import { AppDb } from "../db/database.js";
+import { selectYouTubeSnapshots, snapshotKey } from "./growthManager.js";
 
 export interface AssignedExperiment {
   experimentId: string | null;
@@ -85,41 +86,52 @@ function median(nums: number[]): number | null {
 }
 
 export function evaluateExperiments(db: AppDb, configs: AppConfigs): Array<any> {
-  const rows = db.prepare(`SELECT * FROM experiments_log`).all() as Array<{
+  const rows = db.prepare(`SELECT experiment_id, arm, channel_slug, content_id FROM experiments_log ORDER BY id DESC`).all() as Array<{
     experiment_id: string;
     arm: string;
-    views_48h: number | null;
-    subs_per_1k: number | null;
+    channel_slug: string;
+    content_id: string;
   }>;
+  const at48h = selectYouTubeSnapshots(db, 48, 4);
 
   return (configs.experiments.active || []).map((exp: any) => {
-    const armStats: Record<string, any> = {};
-    for (const armKey of Object.keys(exp.arms || {})) {
-      const items = rows.filter((r) => r.experiment_id === exp.id && r.arm === armKey);
-      const viewsList = items.map((i) => i.views_48h).filter((v): v is number => v !== null);
-      const subsList = items.map((i) => i.subs_per_1k).filter((v): v is number => v !== null);
-      armStats[armKey] = {
-        label: exp.arms[armKey],
+    const armStats: Record<string, {
+      label: string; total_tagged: number; measured_48h: number;
+      median_views_48h: number | null; median_subs_per_1k: number | null;
+    }> = {};
+    const seen = new Set<string>();
+    const assigned = rows.filter(row => row.experiment_id === exp.id && row.channel_slug === exp.channel_slug &&
+      Object.hasOwn(exp.arms || {}, row.arm)).filter(row => {
+      const key = snapshotKey(row.channel_slug, row.content_id);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    for (const arm of Object.keys(exp.arms || {})) {
+      const items = assigned.filter(row => row.arm === arm);
+      const samples = items.flatMap(row => {
+        const sample = at48h.get(snapshotKey(row.channel_slug, row.content_id));
+        return sample ? [sample] : [];
+      });
+      armStats[arm] = {
+        label: exp.arms[arm],
         total_tagged: items.length,
-        measured_48h: viewsList.length,
-        median_views_48h: median(viewsList),
-        median_subs_per_1k: median(subsList),
+        measured_48h: samples.length,
+        median_views_48h: median(samples.map(sample => sample.views)),
+        median_subs_per_1k: median(samples.filter(sample => sample.views > 0).map(sample => sample.subs_gained * 1000 / sample.views)),
       };
     }
 
-    const armsArr = Object.entries(armStats);
+    const arms = Object.entries(armStats);
     let recommendation = "collecting";
-    if (armsArr.length >= 2) {
-      const aMed = armsArr[0][1].median_views_48h;
-      const bMed = armsArr[1][1].median_views_48h;
-      const aCount = armsArr[0][1].measured_48h;
-      const bCount = armsArr[1][1].measured_48h;
-      if (aCount >= 6 && bCount >= 6 && aMed && bMed) {
-        if (bMed >= aMed * 1.5) recommendation = `adopt_${armsArr[1][0]}`;
-        else if (aMed >= bMed * 1.5) recommendation = `adopt_${armsArr[0][0]}`;
-        else if (aCount >= 10 && bCount >= 10) recommendation = "no_difference";
-      }
+    if (arms.length >= 2 && arms.every(([, stats]) => stats.measured_48h >= 6)) {
+      const ranked = arms.slice().sort(([, a], [, b]) => b.median_views_48h! - a.median_views_48h!);
+      const leader = ranked[0][1].median_views_48h!;
+      const runnerUp = ranked[1][1].median_views_48h!;
+      if (runnerUp > 0 && leader >= runnerUp * 1.5) recommendation = `adopt_${ranked[0][0]}`;
+      else if (arms.every(([, stats]) => stats.measured_48h >= 10)) recommendation = "no_difference";
     }
-    return { ...exp, stats: armStats, recommendation };
+    return { ...exp, stats: armStats, recommendation, metric_label: "Median YouTube views near 48 hours",
+      minimum_per_arm: 6, sample_window_hours: [44, 52] };
   });
 }
