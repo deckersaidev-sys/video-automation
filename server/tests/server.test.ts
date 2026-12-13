@@ -7,7 +7,7 @@ import test from "node:test";
 import { getEnvConfig, loadConfigs, resolveDefaultDataDir } from "../src/config.js";
 import { openDatabase, setGlobalPause } from "../src/db/database.js";
 import { buildServer } from "../src/index.js";
-import { approveJobManually, registerAndEvaluateJob } from "../src/services/approvalRamp.js";
+import { approveJobManually, registerAndEvaluateJob, scheduleJobDestinations } from "../src/services/approvalRamp.js";
 import { formatForYouTube, sanitizeForFacebook } from "../src/services/captionSanitizer.js";
 import { decryptToken } from "../src/services/oauthMonitor.js";
 import { publishFacebookReel, publishInstagramReel, publishThreadsPost } from "../src/services/publishers/meta.js";
@@ -1222,6 +1222,179 @@ test("R2 free-tier budget telemetry, cap clamping, and preview-mode safety", asy
       storage_hard_cap_bytes: 8_500_000_000,
     });
   } finally {
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Multi-platform fan-out covers all 12 channels, respects short_only & connected mirrors, and guards R2 cleanup", async () => {
+  const { configs, db, dir } = makeTempEnv();
+  const prevBskyH = process.env.BLUESKY_HANDLE;
+  const prevBskyP = process.env.BLUESKY_APP_PASSWORD;
+  delete process.env.BLUESKY_HANDLE;
+  delete process.env.BLUESKY_APP_PASSWORD;
+
+  const insertJob = db.prepare(`
+    INSERT INTO jobs (
+      content_id, channel_slug, format, language, title, video_url,
+      video_sha256, script_sha256, qa_passed, status, created_at, updated_at
+    ) VALUES (?, ?, ?, 'en-US', ?, ?, ?, 'scr_m', 1, 'scheduled', ?, ?)
+  `);
+
+  const now = new Date("2026-12-20T12:00:00Z");
+  const nowIso = now.toISOString();
+  const eightDaysAgo = new Date(now.getTime() - 8 * 86400 * 1000).toISOString();
+  const futurePub = new Date(now.getTime() + 3 * 3600 * 1000);
+
+  try {
+    // 1. All 12 channels have all 6 platforms configured
+    const expectedPlatforms = ["bluesky", "facebook", "instagram", "threads", "tiktok", "youtube"];
+    const allChannels = Object.values(configs.channelsFile.channels);
+    assert.equal(allChannels.length, 12);
+    for (const ch of allChannels) {
+      assert.deepEqual(Object.keys(ch.destinations).sort(), expectedPlatforms);
+    }
+
+    // 2. voxelwhy 9:16 Short -> all 6 platforms scheduled with expected integration keys
+    const jVoxel = Number(
+      insertJob.run("voxel-short-1", "voxelwhy", "short", "Voxel test?", "https://pub-m.r2.dev/jobs/v1/v.mp4", "shav1", nowIso, nowIso).lastInsertRowid
+    );
+    const schedVoxel = scheduleJobDestinations(db, configs, {
+      jobId: jVoxel,
+      contentId: "voxel-short-1",
+      channelSlug: "voxelwhy",
+      publishAt: futurePub,
+      format: "short",
+      skipDisconnectedMirrors: false,
+    });
+    assert.equal(schedVoxel.length, 6);
+    const voxelKeys = Object.fromEntries(
+      (
+        db.prepare(`SELECT platform, integration_key FROM scheduled_posts WHERE job_id = ?`).all(jVoxel) as Array<{
+          platform: string;
+          integration_key: string;
+        }>
+      ).map((r) => [r.platform, r.integration_key])
+    );
+    assert.deepEqual(voxelKeys, {
+      youtube: "voxelwhy:youtube",
+      facebook: "hub:facebook_3d_hub",
+      instagram: "curionila-main:instagram",
+      threads: "hub:threads",
+      bluesky: "hub:bluesky",
+      tiktok: "hub:tiktok",
+    });
+
+    // 3. curionila-brasil 9:16 Short shares curionila-main:facebook and curionila-main:instagram
+    const jBrasil = Number(
+      insertJob.run("br-short-1", "curionila-brasil", "short", "Capivara?", "https://pub-m.r2.dev/jobs/b1/v.mp4", "shab1", nowIso, nowIso).lastInsertRowid
+    );
+    scheduleJobDestinations(db, configs, {
+      jobId: jBrasil,
+      contentId: "br-short-1",
+      channelSlug: "curionila-brasil",
+      publishAt: futurePub,
+      format: "short",
+      skipDisconnectedMirrors: false,
+    });
+    const brasilKeys = Object.fromEntries(
+      (
+        db.prepare(`SELECT platform, integration_key FROM scheduled_posts WHERE job_id = ?`).all(jBrasil) as Array<{
+          platform: string;
+          integration_key: string;
+        }>
+      ).map((r) => [r.platform, r.integration_key])
+    );
+    assert.equal(brasilKeys.facebook, "curionila-main:facebook");
+    assert.equal(brasilKeys.instagram, "curionila-main:instagram");
+
+    // 4. briefframe-docs 16:9 Long-Form skips short_only platforms (instagram, tiktok)
+    const jLong = Number(
+      insertJob.run("bf-long-1", "briefframe-docs", "long", "Cables?", "https://pub-m.r2.dev/jobs/l1/v.mp4", "shal1", nowIso, nowIso).lastInsertRowid
+    );
+    const schedLong = scheduleJobDestinations(db, configs, {
+      jobId: jLong,
+      contentId: "bf-long-1",
+      channelSlug: "briefframe-docs",
+      publishAt: futurePub,
+      format: "long",
+      skipDisconnectedMirrors: false,
+    });
+    assert.deepEqual(
+      schedLong.map((s) => s.platform).sort(),
+      ["bluesky", "facebook", "threads", "youtube"]
+    );
+
+    // 5. Live mirror filtering (skipDisconnectedMirrors: true) skips disconnected bluesky while keeping connected mirrors
+    const markConn = db.prepare(`UPDATE oauth_tokens SET status = 'connected', updated_at = ? WHERE account_key = ?`);
+    for (const k of ["voxelwhy:youtube", "hub:facebook_3d_hub", "curionila-main:instagram", "hub:threads"]) {
+      markConn.run(nowIso, k);
+    }
+    const jLive = Number(
+      insertJob.run("voxel-live-1", "voxelwhy", "short", "Live fanout?", "https://pub-m.r2.dev/jobs/v2/v.mp4", "shav2", nowIso, nowIso).lastInsertRowid
+    );
+    const schedLive = scheduleJobDestinations(db, configs, {
+      jobId: jLive,
+      contentId: "voxel-live-1",
+      channelSlug: "voxelwhy",
+      publishAt: futurePub,
+      format: "short",
+      skipDisconnectedMirrors: true,
+    });
+    assert.deepEqual(
+      schedLive.map((s) => s.platform).sort(),
+      ["facebook", "instagram", "threads", "tiktok", "youtube"]
+    );
+
+    // 6. R2 cleanup blocks a 9:16 Short when a connected mirror (instagram) has not published yet
+    const jCleanBlock = Number(
+      db
+        .prepare(
+          `INSERT INTO jobs (
+            content_id, channel_slug, format, language, title, video_url,
+            video_sha256, script_sha256, qa_passed, status, created_at, updated_at
+          ) VALUES ('job-missing-ig', 'curionila-brasil', 'short', 'pt-BR', 'Missing IG?', 'https://pub-m.r2.dev/jobs/job-missing-ig/video.mp4', 'sha_mig', 'scr_mig', 1, 'published', ?, ?)`
+        )
+        .run(eightDaysAgo, eightDaysAgo).lastInsertRowid
+    );
+    db.prepare(
+      `INSERT INTO scheduled_posts (
+        job_id, content_id, channel_slug, platform, integration_key, publish_at, state, remote_post_id, live_url, created_at, updated_at
+      ) VALUES (?, 'job-missing-ig', 'curionila-brasil', 'youtube', 'curionila-brasil:youtube', ?, 'published', 'ytMig1', 'https://www.youtube.com/shorts/ytMig1', ?, ?)`
+    ).run(jCleanBlock, eightDaysAgo, eightDaysAgo, eightDaysAgo);
+
+    const mockClient: R2StorageClient = {
+      async listObjects() {
+        return [{ key: "jobs/job-missing-ig/video.mp4", size: 5000, lastModified: eightDaysAgo }];
+      },
+      async deleteObjects() {
+        return { deleted: [], errors: [] };
+      },
+    };
+    const cleanupPlan = await evaluateR2CleanupPlan(
+      db,
+      configs,
+      {
+        ...getEnvConfig(),
+        dryRun: true,
+        r2CleanupMode: "preview",
+        r2CleanupRetentionDays: 7,
+        r2PublicBaseUrl: "https://pub-m.r2.dev",
+        r2BucketName: "curionila-media",
+        r2EndpointUrl: "https://e1.r2.cloudflarestorage.com",
+        r2AccessKeyId: "dummy-id",
+        r2SecretAccessKey: "dummy-sec",
+      },
+      { now, storageClient: mockClient }
+    );
+    assert.equal(cleanupPlan.eligible_count, 0);
+    assert.equal(cleanupPlan.preserved_summary.active_or_recent, 1);
+    assert.ok(
+      cleanupPlan.preserved_samples.active_or_recent.some((s) => s.reason === "missing_intended_destination:instagram")
+    );
+  } finally {
+    if (prevBskyH !== undefined) process.env.BLUESKY_HANDLE = prevBskyH;
+    if (prevBskyP !== undefined) process.env.BLUESKY_APP_PASSWORD = prevBskyP;
     db.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }

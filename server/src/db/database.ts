@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { AppConfigs } from "../config.js";
+import { AppConfigs, resolveDestinationAccountKey } from "../config.js";
 
 export type AppDb = DatabaseSync;
 
@@ -267,11 +267,17 @@ export function openDatabase(dbPath: string, configs: AppConfigs): AppDb {
 
     // Seed disconnected OAuth placeholder rows for each destination
     for (const [platform, dest] of Object.entries(ch.destinations)) {
-      const accountKey = dest.hub ? `hub:${dest.hub}` : `${ch.slug}:${platform}`;
+      const accountKey = resolveDestinationAccountKey(ch.slug, platform, dest);
       db.prepare(
         `INSERT OR IGNORE INTO oauth_tokens (provider, account_key, channel_slug, status, updated_at)
          VALUES (?, ?, ?, ?, ?)`
-      ).run(platform, accountKey, dest.hub ? null : ch.slug, dest.mode === "manual_studio" ? "manual" : "disconnected", now);
+      ).run(
+        platform,
+        accountKey,
+        dest.hub || dest.token_key ? null : ch.slug,
+        dest.mode === "manual_studio" ? "manual" : "disconnected",
+        now
+      );
     }
   }
 

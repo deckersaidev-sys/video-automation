@@ -164,6 +164,67 @@ def submit_job_to_server(
     qa_rep = json.loads((job_dir / "qa-technical.json").read_text("utf-8"))
     cid = render_rep["job_id"]
 
+    job_spec_data: dict[str, Any] = {}
+    if (job_dir / "job.json").exists():
+        try:
+            job_spec_data = json.loads((job_dir / "job.json").read_text("utf-8"))
+        except Exception:
+            job_spec_data = {}
+
+    caps_data: dict[str, Any] = {}
+    cap_path = job_dir / "publishing" / "captions.json"
+    if cap_path.exists():
+        try:
+            caps_data = json.loads(cap_path.read_text("utf-8"))
+        except Exception:
+            caps_data = {}
+
+    resolved_caption = (caption or "").strip()
+    if not resolved_caption and caps_data:
+        resolved_caption = str(
+            caps_data.get("facebook_caption")
+            or caps_data.get("youtube_description")
+            or caps_data.get("threads_caption")
+            or ""
+        ).strip()
+        pinned_q = str(caps_data.get("pinned_first_comment") or "").strip()
+        if pinned_q and "?" in pinned_q and pinned_q.lower() not in resolved_caption.lower():
+            resolved_caption = f"{resolved_caption}\n\n{pinned_q}".strip()
+
+    resolved_hashtags = hashtags
+    if resolved_hashtags is None:
+        extracted_tags: list[str] = []
+        seen_tags: set[str] = set()
+        for raw_tag in caps_data.get("hashtags") or []:
+            t = str(raw_tag).strip()
+            if t and not t.startswith("#"):
+                t = f"#{t}"
+            if len(t) > 1 and t.lower() not in seen_tags:
+                seen_tags.add(t.lower())
+                extracted_tags.append(t)
+        for text_blob in (
+            str(caps_data.get("youtube_description") or ""),
+            str(caps_data.get("facebook_caption") or ""),
+        ):
+            for tok in text_blob.split():
+                clean_tok = tok.strip(".,!?;:\"'()")
+                if clean_tok.startswith("#") and len(clean_tok) > 1 and clean_tok.lower() not in seen_tags:
+                    seen_tags.add(clean_tok.lower())
+                    extracted_tags.append(clean_tok)
+        if not extracted_tags:
+            for kw in job_spec_data.get("keywords") or []:
+                alnum = "".join(c for c in str(kw) if c.isalnum())
+                if alnum:
+                    tag = f"#{alnum}"
+                    if tag.lower() not in seen_tags:
+                        seen_tags.add(tag.lower())
+                        extracted_tags.append(tag)
+                if len(extracted_tags) >= 5:
+                    break
+        resolved_hashtags = extracted_tags[:5]
+
+    resolved_sources = sources if sources is not None else [str(s) for s in (job_spec_data.get("sources") or []) if str(s).strip()]
+
     video_file = job_dir / render_rep["file"]
     video_url = upload_media_file(video_file, f"jobs/{cid}/{video_file.name}")
 
@@ -193,10 +254,10 @@ def submit_job_to_server(
         "format": render_rep["format"],
         "language": render_rep["language"],
         "title": render_rep["title"],
-        "caption": caption,
+        "caption": resolved_caption,
         "chapters": chapters_text,
-        "hashtags": hashtags or [],
-        "sources": sources or [],
+        "hashtags": resolved_hashtags or [],
+        "sources": resolved_sources,
         "disclosure": disclosure,
         "contains_realistic_ai": contains_realistic_ai,
         "style_family": render_rep.get("style", ""),

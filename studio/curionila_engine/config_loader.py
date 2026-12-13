@@ -26,9 +26,11 @@ CONFIG_DIR = PROJECT_ROOT / "config"
 class DestinationConfig(BaseModel):
     integration_id: str | None = None
     hub: str | None = None
+    token_key: str | None = None
     handle: str | None = None
     page_id: str | None = None
     mode: str = "native_mp4"
+    short_only: bool = False
     verified: bool = False
 
 

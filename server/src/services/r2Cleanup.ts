@@ -1,5 +1,5 @@
 import { DeleteObjectsCommand, ListObjectsV2Command, S3Client } from "@aws-sdk/client-s3";
-import { AppConfigs, EnvConfig } from "../config.js";
+import { AppConfigs, EnvConfig, resolveDestinationAccountKey } from "../config.js";
 import { AppDb } from "../db/database.js";
 import { appendAudit } from "./approvalRamp.js";
 import { sendAlert } from "./oauthMonitor.js";
@@ -337,6 +337,14 @@ export async function evaluateR2CleanupPlan(
     postsByJob.set(sp.job_id, arr);
   }
 
+  const connectedKeys = new Set(
+    (
+      db.prepare(`SELECT account_key FROM oauth_tokens WHERE status = 'connected'`).all() as Array<{
+        account_key: string;
+      }>
+    ).map((r) => r.account_key)
+  );
+
   for (const job of allJobs) {
     const keys = collectJobKeys(job, allowedBases);
     if (keys.length === 0) continue;
@@ -354,7 +362,17 @@ export async function evaluateR2CleanupPlan(
       reason = "no_scheduled_posts";
     } else {
       const chCfg = configs.channelsFile.channels[job.channel_slug];
-      const intendedPlatforms = Object.keys(chCfg?.destinations || {});
+      const requiredPlatforms = Object.entries(chCfg?.destinations || {})
+        .filter(([plat, dest]) => {
+          if (plat === "youtube") return true;
+          if (dest.short_only && job.format !== "short") return false;
+          const accountKey = resolveDestinationAccountKey(job.channel_slug, plat, dest);
+          return connectedKeys.has(accountKey);
+        })
+        .map(([plat]) => plat);
+      if (!requiredPlatforms.includes("youtube")) {
+        requiredPlatforms.unshift("youtube");
+      }
       const postByPlatform = new Map<string, Array<any>>();
 
       for (const sp of posts) {
@@ -377,7 +395,7 @@ export async function evaluateR2CleanupPlan(
       }
 
       if (!blocked) {
-        for (const plat of intendedPlatforms) {
+        for (const plat of requiredPlatforms) {
           const matched = (postByPlatform.get(plat) || []).some((p) => isConfirmedLivePost(p));
           if (!matched) {
             blocked = true;

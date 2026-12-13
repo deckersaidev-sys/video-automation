@@ -42,13 +42,25 @@ export const CONFIG_DIR = path.join(PROJECT_ROOT, "config");
 export const DestinationSchema = z.object({
   integration_id: z.string().nullable().optional(),
   hub: z.string().optional(),
+  token_key: z.string().optional(),
   handle: z.string().optional(),
   page_id: z.string().optional(),
   ig_user_id: z.string().optional(),
   threads_user_id: z.string().optional(),
   mode: z.string().default("native_mp4"),
+  short_only: z.boolean().default(false),
   verified: z.boolean().default(false),
 });
+
+export function resolveDestinationAccountKey(
+  slug: string,
+  platform: string,
+  dest: { hub?: string; token_key?: string }
+): string {
+  if (dest.token_key) return dest.token_key;
+  if (dest.hub) return `hub:${dest.hub}`;
+  return `${slug}:${platform}`;
+}
 
 export const ChannelConfigSchema = z.object({
   slug: z.string(),

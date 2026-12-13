@@ -1,6 +1,7 @@
 import { AppConfigs } from "../config.js";
 import { AppDb, getGlobalPause } from "../db/database.js";
 import { appendAudit } from "./approvalRamp.js";
+import { formatForMirror } from "./captionSanitizer.js";
 import { decryptToken, sendAlert } from "./oauthMonitor.js";
 import { publishToBluesky } from "./publishers/bluesky.js";
 import { publishFacebookReel, publishInstagramReel, publishThreadsPost } from "./publishers/meta.js";
@@ -155,10 +156,22 @@ export async function runQueueTick(
         });
       } else if (post.platform === "instagram") {
         const igUserId = tokens.remoteAccountId || chConfig.destinations.instagram?.ig_user_id || "";
+        let hashtags: string[] = [];
+        try {
+          hashtags = JSON.parse(post.hashtags_json || "[]");
+        } catch {
+          hashtags = [];
+        }
+        const { mainText } = formatForMirror({
+          platform: "instagram",
+          caption: post.caption,
+          hashtags,
+          forbiddenTerms: configs.policy.caption_rules.facebook_forbidden_internal_terms,
+        });
         res = await publishInstagramReel({
           igUserId,
           videoPublicUrl: post.video_url,
-          caption: post.caption,
+          caption: mainText,
           accessToken: tokens.access,
           dryRun: env.dryRun,
           jobIdStr: post.content_id,

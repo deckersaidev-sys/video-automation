@@ -10,11 +10,17 @@
       "legacy_postiz_id": "cmxaxcwin000yqj7x9c8w4kcb",
       "verified": true,
       "serves_channels": [
+        "curionila-main",
+        "curionila-pets",
+        "curionila-brasil",
+        "curionila-casos",
         "curionila-3d",
+        "maestro-nilo",
         "sticklogic-3d",
         "voxelwhy",
         "briefframe-docs",
         "deepmesh-stories",
+        "curionila-hindi",
         "mazhavara-stories"
       ]
     },
@@ -39,11 +45,17 @@
       "legacy_postiz_id": "cmxb2nnkq0001pha5l2t0fjqp",
       "verified": true,
       "serves_channels": [
+        "curionila-main",
+        "curionila-pets",
+        "curionila-brasil",
+        "curionila-casos",
         "curionila-3d",
+        "maestro-nilo",
         "sticklogic-3d",
         "voxelwhy",
         "briefframe-docs",
         "deepmesh-stories",
+        "curionila-hindi",
         "mazhavara-stories"
       ]
     },
@@ -59,11 +71,15 @@
       "serves_channels": [
         "curionila-main",
         "curionila-pets",
+        "curionila-brasil",
+        "curionila-casos",
         "curionila-3d",
+        "maestro-nilo",
         "sticklogic-3d",
         "voxelwhy",
         "briefframe-docs",
         "deepmesh-stories",
+        "curionila-hindi",
         "mazhavara-stories"
       ]
     }
@@ -79,23 +95,75 @@
       "legacy_postiz_id": "cmx3cm1ul0001p7829dfjjj4x",
       "audience_region": "MX/LatAm (UTC-6/-5) + US (UTC-5)",
       "language": "es-419",
-      "languages_supported": ["es-419", "en-US"],
+      "languages_supported": [
+        "es-419",
+        "en-US"
+      ],
       "font_script": "latin",
       "default_format": "short",
       "aspect_ratio": "1080x1920",
-      "target_duration_s": [25, 75],
-      "longform_target_duration_s": [300, 480],
-      "short_slots_utc": ["18:30", "00:30", "14:30"],
+      "target_duration_s": [
+        25,
+        75
+      ],
+      "longform_target_duration_s": [
+        300,
+        480
+      ],
+      "short_slots_utc": [
+        "18:30",
+        "00:30",
+        "14:30"
+      ],
       "language_slots_utc": {
-        "es": ["18:30", "00:30", "14:30"],
-        "en": ["21:30", "23:30", "14:30"]
+        "es": [
+          "18:30",
+          "00:30",
+          "14:30"
+        ],
+        "en": [
+          "21:30",
+          "23:30",
+          "14:30"
+        ]
       },
-      "longform_slots_utc": ["16:00", "18:00"],
-      "longform_days_utc": ["Sun", "Wed"],
-      "avoid_utc_hours": [6, 7, 8, 9, 10, 11, 12],
+      "longform_slots_utc": [
+        "16:00",
+        "18:00"
+      ],
+      "longform_days_utc": [
+        "Sun",
+        "Wed"
+      ],
+      "avoid_utc_hours": [
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
       "language_avoid_utc_hours": {
-        "es": [6, 7, 8, 9, 10, 11, 12],
-        "en": [4, 5, 6, 7, 8, 9, 10, 11]
+        "es": [
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12
+        ],
+        "en": [
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11
+        ]
       },
       "min_gap_hours": 2,
       "max_per_day": 2,
@@ -116,10 +184,41 @@
       "music_mood": "curiosity_pulse",
       "hook_preset": "instant_action_punch",
       "destinations": {
-        "youtube": { "integration_id": "cmx3cm1ul0001p7829dfjjj4x", "mode": "native_mp4", "verified": true },
-        "instagram": { "integration_id": "cmx3ho7oc0006p7822njzqkis", "handle": "@curio_nila", "mode": "native_mp4", "verified": true },
-        "facebook": { "integration_id": "cmx3hkfnc0004p782whbon50w", "page_id": "61597130518572", "mode": "native_mp4", "verified": true },
-        "tiktok": { "integration_id": "cmxb4frho0001mp83v7ti6kzf", "mode": "manual_studio", "verified": true }
+        "youtube": {
+          "integration_id": "cmx3cm1ul0001p7829dfjjj4x",
+          "mode": "native_mp4",
+          "verified": true
+        },
+        "instagram": {
+          "integration_id": "cmx3ho7oc0006p7822njzqkis",
+          "handle": "@curio_nila",
+          "mode": "native_mp4",
+          "verified": true,
+          "short_only": true
+        },
+        "facebook": {
+          "integration_id": "cmx3hkfnc0004p782whbon50w",
+          "page_id": "61597130518572",
+          "mode": "native_mp4",
+          "verified": true
+        },
+        "tiktok": {
+          "integration_id": "cmxb4frho0001mp83v7ti6kzf",
+          "mode": "manual_studio",
+          "verified": true,
+          "hub": "tiktok",
+          "short_only": true
+        },
+        "threads": {
+          "hub": "threads",
+          "mode": "native_mp4_plus_yt_reply",
+          "verified": true
+        },
+        "bluesky": {
+          "hub": "bluesky",
+          "mode": "native_mp4",
+          "verified": true
+        }
       }
     },
     "curionila-pets": {
@@ -132,16 +231,41 @@
       "legacy_postiz_id": "cmx8v4btd000gqj7x71sek9gt",
       "audience_region": "MX/LatAm + EN",
       "language": "es-419",
-      "languages_supported": ["es-419", "en-US"],
+      "languages_supported": [
+        "es-419",
+        "en-US"
+      ],
       "font_script": "latin",
       "default_format": "short",
       "aspect_ratio": "1080x1920",
-      "target_duration_s": [20, 40],
-      "longform_target_duration_s": [240, 360],
-      "short_slots_utc": ["15:30", "21:30", "00:30"],
-      "longform_slots_utc": ["16:30"],
-      "longform_days_utc": ["Sun"],
-      "avoid_utc_hours": [6, 7, 8, 9, 10, 11, 12],
+      "target_duration_s": [
+        20,
+        40
+      ],
+      "longform_target_duration_s": [
+        240,
+        360
+      ],
+      "short_slots_utc": [
+        "15:30",
+        "21:30",
+        "00:30"
+      ],
+      "longform_slots_utc": [
+        "16:30"
+      ],
+      "longform_days_utc": [
+        "Sun"
+      ],
+      "avoid_utc_hours": [
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
       "min_gap_hours": 5,
       "max_per_day": 2,
       "phone_verified": false,
@@ -160,9 +284,41 @@
       "music_mood": "pets_playful",
       "hook_preset": "question_banner",
       "destinations": {
-        "youtube": { "integration_id": "cmx8v4btd000gqj7x71sek9gt", "mode": "native_mp4", "verified": true },
-        "facebook": { "integration_id": "cmx8veeaa000uqj7xsso60iw5", "page_id": "61597115224422", "mode": "native_mp4", "verified": true },
-        "tiktok": { "integration_id": "cmxb4frho0001mp83v7ti6kzf", "mode": "manual_studio", "verified": true }
+        "youtube": {
+          "integration_id": "cmx8v4btd000gqj7x71sek9gt",
+          "mode": "native_mp4",
+          "verified": true
+        },
+        "facebook": {
+          "integration_id": "cmx8veeaa000uqj7xsso60iw5",
+          "page_id": "61597115224422",
+          "mode": "native_mp4",
+          "verified": true
+        },
+        "tiktok": {
+          "integration_id": "cmxb4frho0001mp83v7ti6kzf",
+          "mode": "manual_studio",
+          "verified": true,
+          "hub": "tiktok",
+          "short_only": true
+        },
+        "instagram": {
+          "token_key": "curionila-main:instagram",
+          "handle": "@curio_nila",
+          "mode": "native_mp4",
+          "short_only": true,
+          "verified": true
+        },
+        "threads": {
+          "hub": "threads",
+          "mode": "native_mp4_plus_yt_reply",
+          "verified": true
+        },
+        "bluesky": {
+          "hub": "bluesky",
+          "mode": "native_mp4",
+          "verified": true
+        }
       }
     },
     "curionila-brasil": {
@@ -175,16 +331,42 @@
       "legacy_postiz_id": "cmxabopgj0005qj7x9kgt0hbe",
       "audience_region": "Brazil (BRT UTC-3)",
       "language": "pt-BR",
-      "languages_supported": ["pt-BR"],
+      "languages_supported": [
+        "pt-BR"
+      ],
       "font_script": "latin",
       "default_format": "short",
       "aspect_ratio": "1080x1920",
-      "target_duration_s": [30, 60],
-      "longform_target_duration_s": [240, 420],
-      "short_slots_utc": ["21:00", "17:00", "15:00"],
-      "longform_slots_utc": ["14:00"],
-      "longform_days_utc": ["Sun"],
-      "avoid_utc_hours": [3, 4, 5, 6, 7, 8, 9, 10, 11],
+      "target_duration_s": [
+        30,
+        60
+      ],
+      "longform_target_duration_s": [
+        240,
+        420
+      ],
+      "short_slots_utc": [
+        "21:00",
+        "17:00",
+        "15:00"
+      ],
+      "longform_slots_utc": [
+        "14:00"
+      ],
+      "longform_days_utc": [
+        "Sun"
+      ],
+      "avoid_utc_hours": [
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
       "min_gap_hours": 18,
       "max_per_day": 1,
       "phone_verified": false,
@@ -203,7 +385,40 @@
       "music_mood": "curiosity_pulse",
       "hook_preset": "instant_action_punch",
       "destinations": {
-        "youtube": { "integration_id": "cmxabopgj0005qj7x9kgt0hbe", "mode": "native_mp4", "verified": true }
+        "youtube": {
+          "integration_id": "cmxabopgj0005qj7x9kgt0hbe",
+          "mode": "native_mp4",
+          "verified": true
+        },
+        "facebook": {
+          "token_key": "curionila-main:facebook",
+          "page_id": "1483536634843847",
+          "mode": "native_mp4",
+          "verified": true
+        },
+        "instagram": {
+          "token_key": "curionila-main:instagram",
+          "handle": "@curio_nila",
+          "mode": "native_mp4",
+          "short_only": true,
+          "verified": true
+        },
+        "threads": {
+          "hub": "threads",
+          "mode": "native_mp4_plus_yt_reply",
+          "verified": true
+        },
+        "bluesky": {
+          "hub": "bluesky",
+          "mode": "native_mp4",
+          "verified": true
+        },
+        "tiktok": {
+          "hub": "tiktok",
+          "mode": "manual_studio",
+          "short_only": true,
+          "verified": true
+        }
       }
     },
     "curionila-casos": {
@@ -216,16 +431,41 @@
       "legacy_postiz_id": "cmxj2i51t001dmp86tyhocujk",
       "audience_region": "LatAm Evening Mystery (UTC-6/-3)",
       "language": "es-419",
-      "languages_supported": ["es-419"],
+      "languages_supported": [
+        "es-419"
+      ],
       "font_script": "latin",
       "default_format": "short",
       "aspect_ratio": "1080x1920",
-      "target_duration_s": [60, 100],
-      "longform_target_duration_s": [360, 600],
-      "short_slots_utc": ["01:00", "23:30"],
-      "longform_slots_utc": ["22:00"],
-      "longform_days_utc": ["Fri", "Sun"],
-      "avoid_utc_hours": [6, 7, 8, 9, 10, 11, 12, 13],
+      "target_duration_s": [
+        60,
+        100
+      ],
+      "longform_target_duration_s": [
+        360,
+        600
+      ],
+      "short_slots_utc": [
+        "01:00",
+        "23:30"
+      ],
+      "longform_slots_utc": [
+        "22:00"
+      ],
+      "longform_days_utc": [
+        "Fri",
+        "Sun"
+      ],
+      "avoid_utc_hours": [
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ],
       "min_gap_hours": 18,
       "max_per_day": 1,
       "phone_verified": false,
@@ -243,7 +483,40 @@
       "music_mood": "noir_casos",
       "hook_preset": "mystery_meter",
       "destinations": {
-        "youtube": { "integration_id": "cmxj2i51t001dmp86tyhocujk", "mode": "native_mp4", "verified": true }
+        "youtube": {
+          "integration_id": "cmxj2i51t001dmp86tyhocujk",
+          "mode": "native_mp4",
+          "verified": true
+        },
+        "facebook": {
+          "token_key": "curionila-main:facebook",
+          "page_id": "1483536634843847",
+          "mode": "native_mp4",
+          "verified": true
+        },
+        "instagram": {
+          "token_key": "curionila-main:instagram",
+          "handle": "@curio_nila",
+          "mode": "native_mp4",
+          "short_only": true,
+          "verified": true
+        },
+        "threads": {
+          "hub": "threads",
+          "mode": "native_mp4_plus_yt_reply",
+          "verified": true
+        },
+        "bluesky": {
+          "hub": "bluesky",
+          "mode": "native_mp4",
+          "verified": true
+        },
+        "tiktok": {
+          "hub": "tiktok",
+          "mode": "manual_studio",
+          "short_only": true,
+          "verified": true
+        }
       }
     },
     "curionila-3d": {
@@ -256,16 +529,39 @@
       "legacy_postiz_id": "cmxaw170g000nqj7x0n6nicqg",
       "audience_region": "MX/LatAm Science (UTC-6/-5)",
       "language": "es-419",
-      "languages_supported": ["es-419"],
+      "languages_supported": [
+        "es-419"
+      ],
       "font_script": "latin",
       "default_format": "short",
       "aspect_ratio": "1080x1920",
-      "target_duration_s": [40, 65],
-      "longform_target_duration_s": [240, 420],
-      "short_slots_utc": ["19:00", "01:00"],
-      "longform_slots_utc": ["17:00"],
-      "longform_days_utc": ["Sat"],
-      "avoid_utc_hours": [6, 7, 8, 9, 10, 11, 12],
+      "target_duration_s": [
+        40,
+        65
+      ],
+      "longform_target_duration_s": [
+        240,
+        420
+      ],
+      "short_slots_utc": [
+        "19:00",
+        "01:00"
+      ],
+      "longform_slots_utc": [
+        "17:00"
+      ],
+      "longform_days_utc": [
+        "Sat"
+      ],
+      "avoid_utc_hours": [
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
       "min_gap_hours": 6,
       "max_per_day": 2,
       "phone_verified": false,
@@ -283,11 +579,43 @@
       "music_mood": "curiosity_pulse",
       "hook_preset": "split_ab_tease",
       "destinations": {
-        "youtube": { "integration_id": "cmxaw170g000nqj7x0n6nicqg", "mode": "native_mp4", "verified": true },
-        "facebook": { "integration_id": "cmxay1kat0011qj7xa9mu7mfu", "hub": "facebook_3d_hub", "mode": "native_mp4", "verified": true },
-        "bluesky": { "integration_id": "cmxaxcwin000yqj7x9c8w4kcb", "hub": "bluesky", "mode": "native_mp4", "verified": true },
-        "threads": { "integration_id": "cmxb2nnkq0001pha5l2t0fjqp", "hub": "threads", "mode": "native_mp4_plus_yt_reply", "verified": true },
-        "tiktok": { "integration_id": "cmxb4frho0001mp83v7ti6kzf", "hub": "tiktok", "mode": "manual_studio", "verified": true }
+        "youtube": {
+          "integration_id": "cmxaw170g000nqj7x0n6nicqg",
+          "mode": "native_mp4",
+          "verified": true
+        },
+        "facebook": {
+          "integration_id": "cmxay1kat0011qj7xa9mu7mfu",
+          "hub": "facebook_3d_hub",
+          "mode": "native_mp4",
+          "verified": true
+        },
+        "bluesky": {
+          "integration_id": "cmxaxcwin000yqj7x9c8w4kcb",
+          "hub": "bluesky",
+          "mode": "native_mp4",
+          "verified": true
+        },
+        "threads": {
+          "integration_id": "cmxb2nnkq0001pha5l2t0fjqp",
+          "hub": "threads",
+          "mode": "native_mp4_plus_yt_reply",
+          "verified": true
+        },
+        "tiktok": {
+          "integration_id": "cmxb4frho0001mp83v7ti6kzf",
+          "hub": "tiktok",
+          "mode": "manual_studio",
+          "verified": true,
+          "short_only": true
+        },
+        "instagram": {
+          "token_key": "curionila-main:instagram",
+          "handle": "@curio_nila",
+          "mode": "native_mp4",
+          "short_only": true,
+          "verified": true
+        }
       }
     },
     "maestro-nilo": {
@@ -300,16 +628,39 @@
       "legacy_postiz_id": "cmxhkcqsh000jmp8o69nhw3bj",
       "audience_region": "LatAm Morning/Night Mindset (UTC-6/-3)",
       "language": "es-419",
-      "languages_supported": ["es-419"],
+      "languages_supported": [
+        "es-419"
+      ],
       "font_script": "latin",
       "default_format": "short",
       "aspect_ratio": "1080x1920",
-      "target_duration_s": [30, 55],
-      "longform_target_duration_s": [240, 420],
-      "short_slots_utc": ["13:30", "02:00"],
-      "longform_slots_utc": ["15:00"],
-      "longform_days_utc": ["Sun"],
-      "avoid_utc_hours": [6, 7, 8, 9, 10, 11, 12],
+      "target_duration_s": [
+        30,
+        55
+      ],
+      "longform_target_duration_s": [
+        240,
+        420
+      ],
+      "short_slots_utc": [
+        "13:30",
+        "02:00"
+      ],
+      "longform_slots_utc": [
+        "15:00"
+      ],
+      "longform_days_utc": [
+        "Sun"
+      ],
+      "avoid_utc_hours": [
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
       "min_gap_hours": 12,
       "max_per_day": 1,
       "phone_verified": false,
@@ -327,7 +678,40 @@
       "music_mood": "calm_nilo",
       "hook_preset": "question_banner",
       "destinations": {
-        "youtube": { "integration_id": "cmxhkcqsh000jmp8o69nhw3bj", "mode": "native_mp4", "verified": true }
+        "youtube": {
+          "integration_id": "cmxhkcqsh000jmp8o69nhw3bj",
+          "mode": "native_mp4",
+          "verified": true
+        },
+        "facebook": {
+          "token_key": "curionila-main:facebook",
+          "page_id": "1483536634843847",
+          "mode": "native_mp4",
+          "verified": true
+        },
+        "instagram": {
+          "token_key": "curionila-main:instagram",
+          "handle": "@curio_nila",
+          "mode": "native_mp4",
+          "short_only": true,
+          "verified": true
+        },
+        "threads": {
+          "hub": "threads",
+          "mode": "native_mp4_plus_yt_reply",
+          "verified": true
+        },
+        "bluesky": {
+          "hub": "bluesky",
+          "mode": "native_mp4",
+          "verified": true
+        },
+        "tiktok": {
+          "hub": "tiktok",
+          "mode": "manual_studio",
+          "short_only": true,
+          "verified": true
+        }
       }
     },
     "sticklogic-3d": {
@@ -340,16 +724,40 @@
       "legacy_postiz_id": "cmxaw1ofq000pqj7x9ramewzb",
       "audience_region": "US/UK (UTC-5 to UTC+0)",
       "language": "en-US",
-      "languages_supported": ["en-US"],
+      "languages_supported": [
+        "en-US"
+      ],
       "font_script": "latin",
       "default_format": "short",
       "aspect_ratio": "1080x1920",
-      "target_duration_s": [30, 55],
-      "longform_target_duration_s": [240, 420],
-      "short_slots_utc": ["17:00", "22:00"],
-      "longform_slots_utc": ["15:30"],
-      "longform_days_utc": ["Sat"],
-      "avoid_utc_hours": [4, 5, 6, 7, 8, 9, 10, 11],
+      "target_duration_s": [
+        30,
+        55
+      ],
+      "longform_target_duration_s": [
+        240,
+        420
+      ],
+      "short_slots_utc": [
+        "17:00",
+        "22:00"
+      ],
+      "longform_slots_utc": [
+        "15:30"
+      ],
+      "longform_days_utc": [
+        "Sat"
+      ],
+      "avoid_utc_hours": [
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
       "min_gap_hours": 6,
       "max_per_day": 2,
       "phone_verified": false,
@@ -367,11 +775,43 @@
       "music_mood": "curiosity_pulse",
       "hook_preset": "instant_action_punch",
       "destinations": {
-        "youtube": { "integration_id": "cmxaw1ofq000pqj7x9ramewzb", "mode": "native_mp4", "verified": true },
-        "facebook": { "integration_id": "cmxay1kat0011qj7xa9mu7mfu", "hub": "facebook_3d_hub", "mode": "native_mp4", "verified": true },
-        "bluesky": { "integration_id": "cmxaxcwin000yqj7x9c8w4kcb", "hub": "bluesky", "mode": "native_mp4", "verified": true },
-        "threads": { "integration_id": "cmxb2nnkq0001pha5l2t0fjqp", "hub": "threads", "mode": "native_mp4_plus_yt_reply", "verified": true },
-        "tiktok": { "integration_id": "cmxb4frho0001mp83v7ti6kzf", "hub": "tiktok", "mode": "manual_studio", "verified": true }
+        "youtube": {
+          "integration_id": "cmxaw1ofq000pqj7x9ramewzb",
+          "mode": "native_mp4",
+          "verified": true
+        },
+        "facebook": {
+          "integration_id": "cmxay1kat0011qj7xa9mu7mfu",
+          "hub": "facebook_3d_hub",
+          "mode": "native_mp4",
+          "verified": true
+        },
+        "bluesky": {
+          "integration_id": "cmxaxcwin000yqj7x9c8w4kcb",
+          "hub": "bluesky",
+          "mode": "native_mp4",
+          "verified": true
+        },
+        "threads": {
+          "integration_id": "cmxb2nnkq0001pha5l2t0fjqp",
+          "hub": "threads",
+          "mode": "native_mp4_plus_yt_reply",
+          "verified": true
+        },
+        "tiktok": {
+          "integration_id": "cmxb4frho0001mp83v7ti6kzf",
+          "hub": "tiktok",
+          "mode": "manual_studio",
+          "verified": true,
+          "short_only": true
+        },
+        "instagram": {
+          "token_key": "curionila-main:instagram",
+          "handle": "@curio_nila",
+          "mode": "native_mp4",
+          "short_only": true,
+          "verified": true
+        }
       }
     },
     "voxelwhy": {
@@ -384,16 +824,40 @@
       "legacy_postiz_id": "cmxaw215i000rqj7xe70lnmdw",
       "audience_region": "US/UK (UTC-5 to UTC+0)",
       "language": "en-US",
-      "languages_supported": ["en-US"],
+      "languages_supported": [
+        "en-US"
+      ],
       "font_script": "latin",
       "default_format": "short",
       "aspect_ratio": "1080x1920",
-      "target_duration_s": [25, 40],
-      "longform_target_duration_s": [240, 360],
-      "short_slots_utc": ["16:00", "21:00"],
-      "longform_slots_utc": ["15:00"],
-      "longform_days_utc": ["Sun"],
-      "avoid_utc_hours": [4, 5, 6, 7, 8, 9, 10, 11],
+      "target_duration_s": [
+        25,
+        40
+      ],
+      "longform_target_duration_s": [
+        240,
+        360
+      ],
+      "short_slots_utc": [
+        "16:00",
+        "21:00"
+      ],
+      "longform_slots_utc": [
+        "15:00"
+      ],
+      "longform_days_utc": [
+        "Sun"
+      ],
+      "avoid_utc_hours": [
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
       "min_gap_hours": 6,
       "max_per_day": 2,
       "phone_verified": false,
@@ -411,11 +875,43 @@
       "music_mood": "curiosity_pulse",
       "hook_preset": "mystery_meter",
       "destinations": {
-        "youtube": { "integration_id": "cmxaw215i000rqj7xe70lnmdw", "mode": "native_mp4", "verified": true },
-        "facebook": { "integration_id": "cmxay1kat0011qj7xa9mu7mfu", "hub": "facebook_3d_hub", "mode": "native_mp4", "verified": true },
-        "bluesky": { "integration_id": "cmxaxcwin000yqj7x9c8w4kcb", "hub": "bluesky", "mode": "native_mp4", "verified": true },
-        "threads": { "integration_id": "cmxb2nnkq0001pha5l2t0fjqp", "hub": "threads", "mode": "native_mp4_plus_yt_reply", "verified": true },
-        "tiktok": { "integration_id": "cmxb4frho0001mp83v7ti6kzf", "hub": "tiktok", "mode": "manual_studio", "verified": true }
+        "youtube": {
+          "integration_id": "cmxaw215i000rqj7xe70lnmdw",
+          "mode": "native_mp4",
+          "verified": true
+        },
+        "facebook": {
+          "integration_id": "cmxay1kat0011qj7xa9mu7mfu",
+          "hub": "facebook_3d_hub",
+          "mode": "native_mp4",
+          "verified": true
+        },
+        "bluesky": {
+          "integration_id": "cmxaxcwin000yqj7x9c8w4kcb",
+          "hub": "bluesky",
+          "mode": "native_mp4",
+          "verified": true
+        },
+        "threads": {
+          "integration_id": "cmxb2nnkq0001pha5l2t0fjqp",
+          "hub": "threads",
+          "mode": "native_mp4_plus_yt_reply",
+          "verified": true
+        },
+        "tiktok": {
+          "integration_id": "cmxb4frho0001mp83v7ti6kzf",
+          "hub": "tiktok",
+          "mode": "manual_studio",
+          "verified": true,
+          "short_only": true
+        },
+        "instagram": {
+          "token_key": "curionila-main:instagram",
+          "handle": "@curio_nila",
+          "mode": "native_mp4",
+          "short_only": true,
+          "verified": true
+        }
       }
     },
     "briefframe-docs": {
@@ -428,16 +924,42 @@
       "legacy_postiz_id": "cmxaw2e6b000tqj7x4ipsw6mc",
       "audience_region": "US/UK (UTC-5 to UTC+0)",
       "language": "en-US",
-      "languages_supported": ["en-US"],
+      "languages_supported": [
+        "en-US"
+      ],
       "font_script": "latin",
       "default_format": "long",
       "aspect_ratio": "1920x1080",
-      "target_duration_s": [28, 45],
-      "longform_target_duration_s": [180, 420],
-      "short_slots_utc": ["21:30"],
-      "longform_slots_utc": ["16:00", "14:30"],
-      "longform_days_utc": ["Tue", "Thu", "Sun"],
-      "avoid_utc_hours": [4, 5, 6, 7, 8, 9, 10, 11],
+      "target_duration_s": [
+        28,
+        45
+      ],
+      "longform_target_duration_s": [
+        180,
+        420
+      ],
+      "short_slots_utc": [
+        "21:30"
+      ],
+      "longform_slots_utc": [
+        "16:00",
+        "14:30"
+      ],
+      "longform_days_utc": [
+        "Tue",
+        "Thu",
+        "Sun"
+      ],
+      "avoid_utc_hours": [
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
       "min_gap_hours": 24,
       "max_per_day": 1,
       "phone_verified": false,
@@ -451,7 +973,10 @@
         "enabled": true,
         "delay_hours_after_longform": 14,
         "aspect_ratio": "1080x1920",
-        "target_duration_s": [28, 45]
+        "target_duration_s": [
+          28,
+          45
+        ]
       },
       "voices": {
         "en": "en-US-EricNeural"
@@ -462,10 +987,42 @@
       "music_mood": "editorial_doc",
       "hook_preset": "question_banner",
       "destinations": {
-        "youtube": { "integration_id": "cmxaw2e6b000tqj7x4ipsw6mc", "mode": "native_mp4", "verified": true },
-        "facebook": { "integration_id": "cmxay1kat0011qj7xa9mu7mfu", "hub": "facebook_3d_hub", "mode": "native_mp4", "verified": true },
-        "bluesky": { "integration_id": "cmxaxcwin000yqj7x9c8w4kcb", "hub": "bluesky", "mode": "native_mp4", "verified": true },
-        "threads": { "integration_id": "cmxb2nnkq0001pha5l2t0fjqp", "hub": "threads", "mode": "native_mp4_plus_yt_reply", "verified": true }
+        "youtube": {
+          "integration_id": "cmxaw2e6b000tqj7x4ipsw6mc",
+          "mode": "native_mp4",
+          "verified": true
+        },
+        "facebook": {
+          "integration_id": "cmxay1kat0011qj7xa9mu7mfu",
+          "hub": "facebook_3d_hub",
+          "mode": "native_mp4",
+          "verified": true
+        },
+        "bluesky": {
+          "integration_id": "cmxaxcwin000yqj7x9c8w4kcb",
+          "hub": "bluesky",
+          "mode": "native_mp4",
+          "verified": true
+        },
+        "threads": {
+          "integration_id": "cmxb2nnkq0001pha5l2t0fjqp",
+          "hub": "threads",
+          "mode": "native_mp4_plus_yt_reply",
+          "verified": true
+        },
+        "instagram": {
+          "token_key": "curionila-main:instagram",
+          "handle": "@curio_nila",
+          "mode": "native_mp4",
+          "short_only": true,
+          "verified": true
+        },
+        "tiktok": {
+          "hub": "tiktok",
+          "mode": "manual_studio",
+          "short_only": true,
+          "verified": true
+        }
       }
     },
     "deepmesh-stories": {
@@ -478,16 +1035,43 @@
       "legacy_postiz_id": "cmxaw2pcq000vqj7x8lfpgyuq",
       "audience_region": "US/UK (UTC-5 to UTC+0)",
       "language": "en-US",
-      "languages_supported": ["en-US"],
+      "languages_supported": [
+        "en-US"
+      ],
       "font_script": "latin",
       "default_format": "long",
       "aspect_ratio": "1920x1080",
-      "target_duration_s": [28, 45],
-      "longform_target_duration_s": [240, 600],
-      "short_slots_utc": ["22:30"],
-      "longform_slots_utc": ["17:30", "15:00"],
-      "longform_days_utc": ["Thu", "Fri", "Sat", "Sun"],
-      "avoid_utc_hours": [4, 5, 6, 7, 8, 9, 10, 11],
+      "target_duration_s": [
+        28,
+        45
+      ],
+      "longform_target_duration_s": [
+        240,
+        600
+      ],
+      "short_slots_utc": [
+        "22:30"
+      ],
+      "longform_slots_utc": [
+        "17:30",
+        "15:00"
+      ],
+      "longform_days_utc": [
+        "Thu",
+        "Fri",
+        "Sat",
+        "Sun"
+      ],
+      "avoid_utc_hours": [
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
       "min_gap_hours": 48,
       "max_per_day": 1,
       "phone_verified": false,
@@ -501,7 +1085,10 @@
         "enabled": true,
         "delay_hours_after_longform": 16,
         "aspect_ratio": "1080x1920",
-        "target_duration_s": [28, 45]
+        "target_duration_s": [
+          28,
+          45
+        ]
       },
       "voices": {
         "en": "en-GB-RyanNeural"
@@ -512,10 +1099,42 @@
       "music_mood": "editorial_doc",
       "hook_preset": "mystery_meter",
       "destinations": {
-        "youtube": { "integration_id": "cmxaw2pcq000vqj7x8lfpgyuq", "mode": "native_mp4", "verified": true },
-        "facebook": { "integration_id": "cmxay1kat0011qj7xa9mu7mfu", "hub": "facebook_3d_hub", "mode": "native_mp4", "verified": true },
-        "bluesky": { "integration_id": "cmxaxcwin000yqj7x9c8w4kcb", "hub": "bluesky", "mode": "native_mp4", "verified": true },
-        "threads": { "integration_id": "cmxb2nnkq0001pha5l2t0fjqp", "hub": "threads", "mode": "native_mp4_plus_yt_reply", "verified": true }
+        "youtube": {
+          "integration_id": "cmxaw2pcq000vqj7x8lfpgyuq",
+          "mode": "native_mp4",
+          "verified": true
+        },
+        "facebook": {
+          "integration_id": "cmxay1kat0011qj7xa9mu7mfu",
+          "hub": "facebook_3d_hub",
+          "mode": "native_mp4",
+          "verified": true
+        },
+        "bluesky": {
+          "integration_id": "cmxaxcwin000yqj7x9c8w4kcb",
+          "hub": "bluesky",
+          "mode": "native_mp4",
+          "verified": true
+        },
+        "threads": {
+          "integration_id": "cmxb2nnkq0001pha5l2t0fjqp",
+          "hub": "threads",
+          "mode": "native_mp4_plus_yt_reply",
+          "verified": true
+        },
+        "instagram": {
+          "token_key": "curionila-main:instagram",
+          "handle": "@curio_nila",
+          "mode": "native_mp4",
+          "short_only": true,
+          "verified": true
+        },
+        "tiktok": {
+          "hub": "tiktok",
+          "mode": "manual_studio",
+          "short_only": true,
+          "verified": true
+        }
       }
     },
     "curionila-hindi": {
@@ -528,16 +1147,44 @@
       "legacy_postiz_id": "cmxi72y76000bmp86vojyojjc",
       "audience_region": "India (IST UTC+5:30)",
       "language": "hi-IN",
-      "languages_supported": ["hi-IN"],
+      "languages_supported": [
+        "hi-IN"
+      ],
       "font_script": "devanagari",
       "default_format": "short",
       "aspect_ratio": "1080x1920",
-      "target_duration_s": [30, 55],
-      "longform_target_duration_s": [240, 420],
-      "short_slots_utc": ["13:00", "15:00", "05:30"],
-      "longform_slots_utc": ["05:00", "12:00"],
-      "longform_days_utc": ["Sat", "Sun"],
-      "avoid_utc_hours": [18, 19, 20, 21, 22, 23, 0, 1, 2],
+      "target_duration_s": [
+        30,
+        55
+      ],
+      "longform_target_duration_s": [
+        240,
+        420
+      ],
+      "short_slots_utc": [
+        "13:00",
+        "15:00",
+        "05:30"
+      ],
+      "longform_slots_utc": [
+        "05:00",
+        "12:00"
+      ],
+      "longform_days_utc": [
+        "Sat",
+        "Sun"
+      ],
+      "avoid_utc_hours": [
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        0,
+        1,
+        2
+      ],
       "min_gap_hours": 12,
       "max_per_day": 1,
       "phone_verified": false,
@@ -556,7 +1203,40 @@
       "music_mood": "curiosity_pulse",
       "hook_preset": "question_banner",
       "destinations": {
-        "youtube": { "integration_id": "cmxi72y76000bmp86vojyojjc", "mode": "native_mp4", "verified": true }
+        "youtube": {
+          "integration_id": "cmxi72y76000bmp86vojyojjc",
+          "mode": "native_mp4",
+          "verified": true
+        },
+        "facebook": {
+          "token_key": "curionila-main:facebook",
+          "page_id": "1483536634843847",
+          "mode": "native_mp4",
+          "verified": true
+        },
+        "instagram": {
+          "token_key": "curionila-main:instagram",
+          "handle": "@curio_nila",
+          "mode": "native_mp4",
+          "short_only": true,
+          "verified": true
+        },
+        "threads": {
+          "hub": "threads",
+          "mode": "native_mp4_plus_yt_reply",
+          "verified": true
+        },
+        "bluesky": {
+          "hub": "bluesky",
+          "mode": "native_mp4",
+          "verified": true
+        },
+        "tiktok": {
+          "hub": "tiktok",
+          "mode": "manual_studio",
+          "short_only": true,
+          "verified": true
+        }
       }
     },
     "mazhavara-stories": {
@@ -569,16 +1249,44 @@
       "legacy_postiz_id": "cmxc6d3jh007dmp83ogum693w",
       "audience_region": "Kerala (IST UTC+5:30) + Gulf (UAE UTC+4)",
       "language": "ml-IN",
-      "languages_supported": ["ml-IN"],
+      "languages_supported": [
+        "ml-IN"
+      ],
       "font_script": "malayalam",
       "default_format": "short",
       "aspect_ratio": "1080x1920",
-      "target_duration_s": [30, 60],
-      "longform_target_duration_s": [240, 420],
-      "short_slots_utc": ["13:00", "14:30", "05:30"],
-      "longform_slots_utc": ["05:00", "12:00"],
-      "longform_days_utc": ["Sun", "Fri"],
-      "avoid_utc_hours": [18, 19, 20, 21, 22, 23, 0, 1, 2],
+      "target_duration_s": [
+        30,
+        60
+      ],
+      "longform_target_duration_s": [
+        240,
+        420
+      ],
+      "short_slots_utc": [
+        "13:00",
+        "14:30",
+        "05:30"
+      ],
+      "longform_slots_utc": [
+        "05:00",
+        "12:00"
+      ],
+      "longform_days_utc": [
+        "Sun",
+        "Fri"
+      ],
+      "avoid_utc_hours": [
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        0,
+        1,
+        2
+      ],
       "min_gap_hours": 12,
       "max_per_day": 1,
       "phone_verified": false,
@@ -597,11 +1305,42 @@
       "music_mood": "calm_nilo",
       "hook_preset": "instant_action_punch",
       "destinations": {
-        "youtube": { "integration_id": "cmxc6d3jh007dmp83ogum693w", "mode": "native_mp4", "verified": true },
-        "facebook": { "integration_id": "cmx82cad4001fqj8fib7phpn7", "mode": "native_mp4", "verified": true },
-        "bluesky": { "integration_id": "cmxaxcwin000yqj7x9c8w4kcb", "hub": "bluesky", "mode": "native_mp4", "verified": true },
-        "threads": { "integration_id": "cmxb2nnkq0001pha5l2t0fjqp", "hub": "threads", "mode": "native_mp4_plus_yt_reply", "verified": true },
-        "tiktok": { "integration_id": "cmxb4frho0001mp83v7ti6kzf", "hub": "tiktok", "mode": "manual_studio", "verified": true }
+        "youtube": {
+          "integration_id": "cmxc6d3jh007dmp83ogum693w",
+          "mode": "native_mp4",
+          "verified": true
+        },
+        "facebook": {
+          "integration_id": "cmx82cad4001fqj8fib7phpn7",
+          "mode": "native_mp4",
+          "verified": true
+        },
+        "bluesky": {
+          "integration_id": "cmxaxcwin000yqj7x9c8w4kcb",
+          "hub": "bluesky",
+          "mode": "native_mp4",
+          "verified": true
+        },
+        "threads": {
+          "integration_id": "cmxb2nnkq0001pha5l2t0fjqp",
+          "hub": "threads",
+          "mode": "native_mp4_plus_yt_reply",
+          "verified": true
+        },
+        "tiktok": {
+          "integration_id": "cmxb4frho0001mp83v7ti6kzf",
+          "hub": "tiktok",
+          "mode": "manual_studio",
+          "verified": true,
+          "short_only": true
+        },
+        "instagram": {
+          "token_key": "curionila-main:instagram",
+          "handle": "@curio_nila",
+          "mode": "native_mp4",
+          "short_only": true,
+          "verified": true
+        }
       }
     }
   }

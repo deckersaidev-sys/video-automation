@@ -1,4 +1,4 @@
-import { AppConfigs, ChannelConfig } from "../config.js";
+import { AppConfigs, ChannelConfig, resolveDestinationAccountKey } from "../config.js";
 import { AppDb, getGlobalPause } from "../db/database.js";
 import { assignExperiment, logExperimentEntry } from "./experimentEngine.js";
 import { sendAlert } from "./oauthMonitor.js";
@@ -82,9 +82,13 @@ export function scheduleJobDestinations(
     contentId: string;
     channelSlug: string;
     publishAt: Date;
+    format?: "short" | "long";
+    skipDisconnectedMirrors?: boolean;
   }
 ): Array<{ platform: string; publish_at: string; state: string }> {
   const ch: ChannelConfig = configs.channelsFile.channels[params.channelSlug];
+  const format = params.format || ch.default_format || "short";
+  const skipDisconnected = Boolean(params.skipDisconnectedMirrors);
   const now = new Date().toISOString();
   const created: Array<{ platform: string; publish_at: string; state: string }> = [];
   const staggerRange: [number, number] = configs.policy.scheduling.mirror_stagger_minutes || [15, 45];
@@ -94,10 +98,23 @@ export function scheduleJobDestinations(
       job_id, content_id, channel_slug, platform, integration_key, publish_at, state, created_at, updated_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
+  const getTokenStatus = db.prepare(`SELECT status FROM oauth_tokens WHERE account_key = ?`);
 
   let mirrorIdx = 0;
   for (const [platform, dest] of Object.entries(ch.destinations)) {
-    const integrationKey = dest.hub ? `hub:${dest.hub}` : `${ch.slug}:${platform}`;
+    if (dest.short_only && format !== "short") {
+      continue;
+    }
+    const integrationKey = resolveDestinationAccountKey(ch.slug, platform, dest);
+    if (skipDisconnected && platform !== "youtube" && platform !== "tiktok") {
+      const tokRow = getTokenStatus.get(integrationKey) as { status?: string } | undefined;
+      const bskyEnvReady =
+        platform === "bluesky" && Boolean(process.env.BLUESKY_HANDLE && process.env.BLUESKY_APP_PASSWORD);
+      if (tokRow?.status !== "connected" && !bskyEnvReady) {
+        continue;
+      }
+    }
+
     if (platform === "youtube") {
       const iso = params.publishAt.toISOString();
       insertPost.run(params.jobId, params.contentId, ch.slug, "youtube", integrationKey, iso, "queued", now, now);
@@ -121,7 +138,7 @@ export function registerAndEvaluateJob(
   db: AppDb,
   configs: AppConfigs,
   input: JobSubmissionInput,
-  options: { now?: Date; alertWebhookUrl?: string } = {}
+  options: { now?: Date; alertWebhookUrl?: string; dryRun?: boolean } = {}
 ): { job: any; scheduled: any[]; mode: "auto_scheduled" | "pending_review"; reason: string } {
   const chConfig = configs.channelsFile.channels[input.channel_slug];
   if (!chConfig) {
@@ -248,6 +265,8 @@ export function registerAndEvaluateJob(
       contentId: input.content_id,
       channelSlug: input.channel_slug,
       publishAt,
+      format,
+      skipDisconnectedMirrors: options.dryRun === false,
     });
     if (exp.experimentId && exp.arm) {
       logExperimentEntry(db, {
@@ -289,6 +308,7 @@ export function approveJobManually(
     publishAt?: Date;
     now?: Date;
     skipLeadTimeCheck?: boolean;
+    dryRun?: boolean;
   }
 ): { job: any; scheduled: any[]; warnings: string[] } {
   const job = db.prepare(`SELECT * FROM jobs WHERE id = ?`).get(params.jobId) as any;
@@ -338,6 +358,8 @@ export function approveJobManually(
     contentId: job.content_id,
     channelSlug: job.channel_slug,
     publishAt: targetAt,
+    format: job.format,
+    skipDisconnectedMirrors: params.dryRun === false,
   });
 
   if (job.experiment_id && job.experiment_arm) {

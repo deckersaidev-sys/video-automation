@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { FastifyInstance } from "fastify";
 import { google } from "googleapis";
 import { z } from "zod";
-import { AppConfigs, EnvConfig } from "../config.js";
+import { AppConfigs, EnvConfig, resolveDestinationAccountKey } from "../config.js";
 import { AppDb, getGlobalPause, setGlobalPause } from "../db/database.js";
 import { appendAudit, approveJobManually, registerAndEvaluateJob, rejectJob } from "../services/approvalRamp.js";
 import { sanitizeForFacebook } from "../services/captionSanitizer.js";
@@ -120,14 +120,20 @@ export function registerApiRoutes(
       )
       .all() as Array<any>;
     return {
-      channels: channels.map((c) => ({
-        ...c,
-        paused: Boolean(c.paused),
-        config: JSON.parse(c.config_json),
-        tokens: tokens.filter(
-          (t) => t.channel_slug === c.slug || (!t.channel_slug && Object.values(JSON.parse(c.config_json).destinations || {}).some((d: any) => d.hub && `hub:${d.hub}` === t.account_key))
-        ),
-      })),
+      channels: channels.map((c) => {
+        const cfg = JSON.parse(c.config_json);
+        const destKeys = new Set(
+          Object.entries(cfg.destinations || {}).map(([plat, d]) =>
+            resolveDestinationAccountKey(c.slug, plat, d as any)
+          )
+        );
+        return {
+          ...c,
+          paused: Boolean(c.paused),
+          config: cfg,
+          tokens: tokens.filter((t) => t.channel_slug === c.slug || destKeys.has(t.account_key)),
+        };
+      }),
       shared_hubs: configs.channelsFile.shared_hubs,
       tokens,
     };
@@ -235,7 +241,7 @@ export function registerApiRoutes(
       });
     }
     for (const ch of Object.values(configs.channelsFile.channels)) {
-      if (ch.destinations.facebook && !ch.destinations.facebook.hub) {
+      if (ch.destinations.facebook && !ch.destinations.facebook.hub && !ch.destinations.facebook.token_key) {
         fbTargets.push({
           account_key: `${ch.slug}:facebook`,
           channel_slug: ch.slug,
@@ -275,7 +281,7 @@ export function registerApiRoutes(
       linked_page?: MetaInspectedPage;
     }> = [];
     for (const ch of Object.values(configs.channelsFile.channels)) {
-      if (ch.destinations.instagram) {
+      if (ch.destinations.instagram && !ch.destinations.instagram.hub && !ch.destinations.instagram.token_key) {
         const normHandle = (ch.destinations.instagram.handle || "").replace(/^@/, "").trim().toLowerCase();
         const byHandle = pages.find(
           (p) =>
@@ -638,6 +644,7 @@ export function registerApiRoutes(
     try {
       const out = registerAndEvaluateJob(db, configs, parsed, {
         alertWebhookUrl: env.alertWebhookUrl,
+        dryRun: env.dryRun,
       });
       return reply.code(201).send(out);
     } catch (err: any) {
@@ -658,6 +665,7 @@ export function registerApiRoutes(
         jobId,
         actor: body.actor,
         publishAt: body.publish_at ? new Date(body.publish_at) : undefined,
+        dryRun: env.dryRun,
       });
     } catch (err: any) {
       return reply.code(400).send({ error: err.message });

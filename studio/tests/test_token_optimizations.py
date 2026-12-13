@@ -121,3 +121,102 @@ def test_produce_one_shot_and_master_qa_sheet(tmp_path: Path) -> None:
     assert master_path.exists()
     with Image.open(master_path) as master_im:
         assert master_im.width == 1440
+
+
+def test_submit_job_autoloads_captions_hashtags_and_sources(tmp_path: Path, monkeypatch) -> None:
+    from curionila_engine import publisher_client
+
+    job_dir = tmp_path / "job_submit_meta"
+    pub_dir = job_dir / "publishing"
+    pub_dir.mkdir(parents=True)
+
+    mp4 = job_dir / "clip-hooked.mp4"
+    mp4.write_bytes(b"mp4bytes")
+    cover = pub_dir / "cover-en.png"
+    cover.write_bytes(b"pngbytes")
+    master_jpg = job_dir / "qa-master-sheet.jpg"
+    master_jpg.write_bytes(b"jpgbytes")
+
+    (job_dir / "job.json").write_text(
+        json.dumps(
+            {
+                "job_id": "job-submit-meta",
+                "channel_slug": "voxelwhy",
+                "format": "short",
+                "language": "en-US",
+                "title": "Why does ice float?",
+                "keywords": ["ice", "water", "density"],
+                "sources": ["NASA Earth Observatory", "USGS Water Science School"],
+                "scenes": [],
+            }
+        ),
+        "utf-8",
+    )
+    (pub_dir / "captions.json").write_text(
+        json.dumps(
+            {
+                "facebook_caption": "Most solids sink, yet ice floats. #VoxelWhy #ScienceFacts",
+                "youtube_description": "Full explanation. #VoxelWhy #ScienceFacts #Physics",
+                "pinned_first_comment": "Did you know ice expands ~9% when freezing?",
+            }
+        ),
+        "utf-8",
+    )
+    (job_dir / "render-report.json").write_text(
+        json.dumps(
+            {
+                "job_id": "job-submit-meta",
+                "channel_slug": "voxelwhy",
+                "format": "short",
+                "language": "en",
+                "title": "Why does ice float?",
+                "file": mp4.name,
+                "style": "voxel-3d-micro-explainers",
+                "hook_preset": "mystery_meter",
+            }
+        ),
+        "utf-8",
+    )
+    (job_dir / "qa-technical.json").write_text(
+        json.dumps(
+            {
+                "passed": True,
+                "duration_seconds": 32.0,
+                "video_sha256": "abc123",
+                "script_sha256": "def456",
+                "sheets": {"qa_master_sheet": "qa-master-sheet.jpg"},
+            }
+        ),
+        "utf-8",
+    )
+
+    monkeypatch.setattr(
+        publisher_client,
+        "upload_media_file",
+        lambda path, key: f"https://cdn.example.invalid/{key}",
+    )
+    captured: dict = {}
+
+    class DummyResp:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {"mode": "pending_review", "job": {"id": 1}}
+
+    def fake_post(url: str, json: dict, headers: dict, timeout: int):
+        captured["url"] = url
+        captured["payload"] = json
+        captured["headers"] = headers
+        return DummyResp()
+
+    monkeypatch.setattr(publisher_client.requests, "post", fake_post)
+
+    res = publisher_client.submit_job_to_server(job_dir, "https://studio.vantalume.com", api_secret="sec")
+    assert res["mode"] == "pending_review"
+    p = captured["payload"]
+    assert "Most solids sink, yet ice floats." in p["caption"]
+    assert "Did you know ice expands ~9% when freezing?" in p["caption"]
+    assert p["hashtags"] == ["#VoxelWhy", "#ScienceFacts", "#Physics"]
+    assert p["sources"] == ["NASA Earth Observatory", "USGS Water Science School"]
+    assert captured["headers"]["x-studio-secret"] == "sec"
