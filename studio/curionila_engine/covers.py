@@ -170,7 +170,7 @@ def bake_hook_intro(src_video: Path, cover_path: Path, dst_video: Path, secs: fl
             "-crf",
             "18",
             "-preset",
-            "medium",
+            "fast",
             "-c:a",
             "copy",
             "-movflags",

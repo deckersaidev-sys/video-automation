@@ -6,7 +6,10 @@ import json
 import os
 from pathlib import Path
 
+from PIL import Image
+
 from .bridge_longform import generate_companion_shorts
+from .config_loader import get_channel, load_channels, load_experiments, load_playbook
 from .covers import bake_hook_intro, generate_longform_ab_thumbnails, generate_short_cover
 from .polls_pack import generate_poll_pack
 from .publisher_client import submit_job_to_server, submit_poll_pack_to_server
@@ -14,9 +17,75 @@ from .qa_gate import run_qa_gate
 from .renderer import VideoJobSpec, render_video_job
 
 
+def _build_channel_brief(slug: str | None, config_dir: Path | None = None) -> dict:
+    pb = load_playbook(config_dir=config_dir)
+    pb_channels = pb.get("channels") or {}
+    if slug:
+        ch = get_channel(slug, config_dir=config_dir)
+        exps = load_experiments(config_dir=config_dir)
+        lang_short = ch.language.split("-")[0].lower()
+        voice = ch.voices.get(lang_short) or next(iter(ch.voices.values()), "")
+        ch_pb = pb_channels.get(ch.slug) or {}
+        ideas = [i for i in (ch_pb.get("ideas") or []) if i.get("status") in ("todo", "rolling")][:3]
+        active_exps = [
+            {"id": e["id"], "variable": e["variable"], "arms": e["arms"]}
+            for e in (exps.get("active") or [])
+            if e.get("channel_slug") == ch.slug
+        ]
+        return {
+            "slug": ch.slug,
+            "brand_name": ch.brand_name,
+            "youtube_handle": ch.youtube_handle,
+            "language": ch.language,
+            "default_format": ch.default_format,
+            "aspect_ratio": ch.aspect_ratio,
+            "target_duration_s": ch.target_duration_s,
+            "voice": voice,
+            "voices": ch.voices,
+            "style_archetype": ch.style_archetype,
+            "typography": ch.typography,
+            "color_lut": ch.color_lut,
+            "music_mood": ch.music_mood,
+            "hook_preset": ch.hook_preset,
+            "use_hook_intro_cover": ch.use_hook_intro_cover,
+            "pin_first_comment": ch.pin_first_comment,
+            "destinations": sorted(ch.destinations.keys()),
+            "series": ch_pb.get("series", ""),
+            "next_todo_ideas": ideas,
+            "active_experiments": active_exps,
+        }
+
+    reg = load_channels(config_dir=config_dir)
+    summary: dict[str, dict] = {}
+    for ch_slug, ch in reg.channels.items():
+        ch_pb = pb_channels.get(ch_slug) or {}
+        first_idea = next((i for i in (ch_pb.get("ideas") or []) if i.get("status") in ("todo", "rolling")), None)
+        summary[ch_slug] = {
+            "language": ch.language,
+            "default_format": ch.default_format,
+            "priority": ch.priority,
+            "use_hook_intro_cover": ch.use_hook_intro_cover,
+            "next_idea": first_idea.get("idea") if isinstance(first_idea, dict) else None,
+        }
+    return summary
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="CurioNila Studio CLI")
     sub = ap.add_subparsers(dest="cmd", required=True)
+
+    nb = sub.add_parser("next-brief", help="Print compact channel config + next playbook ideas + experiments JSON")
+    nb.add_argument("channel", nargs="?", default=None)
+    nb.add_argument("--config-dir", type=Path, default=None)
+
+    pr = sub.add_parser("produce", help="Ingest art, render, build cover/hook intro, run QA, and emit compact summary")
+    pr.add_argument("job_dir", type=Path)
+    pr.add_argument("--hook", required=True)
+    pr.add_argument("--hook-b", default=None)
+    pr.add_argument("--art-files", nargs="*", default=None)
+    pr.add_argument("--fb-caption", default=None)
+    pr.add_argument("--offline-tts", action="store_true")
+    pr.add_argument("--skip-hook-bake", action="store_true")
 
     r = sub.add_parser("render", help="Render a job directory containing job.json and art/")
     r.add_argument("job_dir", type=Path)
@@ -55,6 +124,71 @@ def main() -> int:
     sp.add_argument("--secret", default=os.environ.get("STUDIO_API_SECRET", ""))
 
     args = ap.parse_args()
+
+    if args.cmd == "next-brief":
+        brief = _build_channel_brief(args.channel, config_dir=args.config_dir)
+        print(json.dumps(brief, ensure_ascii=False, separators=(",", ":")))
+        return 0
+
+    if args.cmd == "produce":
+        if args.art_files:
+            art_dir = args.job_dir / "art"
+            art_dir.mkdir(parents=True, exist_ok=True)
+            for idx, src in enumerate(args.art_files, 1):
+                with Image.open(Path(src)) as im:
+                    im.convert("RGB").save(art_dir / f"{idx:02d}.png")
+
+        spec = VideoJobSpec.from_json(args.job_dir / "job.json")
+        ch = get_channel(spec.channel_slug)
+        rep = asyncio.run(render_video_job(args.job_dir, spec, offline_tts=args.offline_tts))
+        vpath = args.job_dir / rep["file"]
+        hook_baked = False
+        if rep["format"] == "long":
+            cov_res = generate_longform_ab_thumbnails(
+                args.job_dir, vpath, args.hook, args.hook_b or args.hook, language=rep["language"]
+            )
+            cover_rel = f"publishing/{Path(cov_res['thumb_a']).name}"
+        else:
+            cov = generate_short_cover(args.job_dir, vpath, args.hook, language=rep["language"])
+            cover_rel = f"publishing/{cov.name}"
+            if ch.use_hook_intro_cover and not args.skip_hook_bake:
+                baked = vpath.with_name(vpath.stem + "-hooked.mp4")
+                bake_hook_intro(vpath, cov, baked, secs=0.7)
+                src_srt = vpath.with_suffix(".srt")
+                if src_srt.exists():
+                    baked.with_suffix(".srt").write_text(src_srt.read_text("utf-8-sig"), "utf-8-sig")
+                rep["file"] = baked.name
+                (args.job_dir / "render-report.json").write_text(json.dumps(rep, ensure_ascii=False, indent=2), "utf-8")
+                hook_baked = True
+
+        fb_cap = args.fb_caption
+        cap_json = args.job_dir / "publishing" / "captions.json"
+        if fb_cap is None and cap_json.exists():
+            try:
+                fb_cap = json.loads(cap_json.read_text("utf-8")).get("facebook_caption")
+            except Exception:
+                fb_cap = None
+
+        qa = run_qa_gate(args.job_dir, fb_caption=fb_cap)
+        compact = {
+            "job_id": rep["job_id"],
+            "channel_slug": rep["channel_slug"],
+            "format": rep["format"],
+            "file": rep["file"],
+            "duration_seconds": qa["duration_seconds"],
+            "voice": rep["voice"],
+            "hook_baked": hook_baked,
+            "passed": qa["passed"],
+            "failures": qa["failures"],
+            "integrated_lufs": qa["integrated_lufs"],
+            "true_peak_dbtp": qa["true_peak_dbtp"],
+            "pauses": qa["pauses"],
+            "frame0_mean_luma": qa["frame0_mean_luma"],
+            "qa_master_sheet": (qa.get("sheets") or {}).get("qa_master_sheet"),
+            "cover": cover_rel,
+        }
+        print(json.dumps(compact, ensure_ascii=False, separators=(",", ":")))
+        return 0 if qa["passed"] else 2
 
     if args.cmd == "render":
         spec = VideoJobSpec.from_json(args.job_dir / "job.json")

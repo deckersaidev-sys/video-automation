@@ -232,6 +232,8 @@ def run_qa_gate(
         indic_im.save(indic_path, quality=90)
         indic_sheet = indic_path.name
 
+    master_sheet = _build_qa_master_sheet(job_dir, indic_sheet=indic_sheet)
+
     qa_out = {
         "passed": len(failures) == 0,
         "failures": failures,
@@ -245,6 +247,7 @@ def run_qa_gate(
         "video_sha256": hashlib.sha256(video.read_bytes()).hexdigest(),
         "script_sha256": hashlib.sha256((job_dir / "reviewed-scripts.json").read_bytes()).hexdigest(),
         "sheets": {
+            "qa_master_sheet": master_sheet,
             "scene_review": "scene-review.jpg",
             "caption_review": "caption-review.jpg" if mids else None,
             "timing_review": "timing-review.jpg",
@@ -254,3 +257,76 @@ def run_qa_gate(
     }
     (job_dir / "qa-technical.json").write_text(json.dumps(qa_out, ensure_ascii=False, indent=2), "utf-8")
     return qa_out
+
+
+def _build_qa_master_sheet(job_dir: Path, indic_sheet: str | None = None) -> str:
+    """Combines cover/thumb, safezone, scene progression, and caption checks into one 1440px JPEG."""
+    canvas_w = 1440
+    pad = 16
+    hdr_h = 28
+    col_w = (canvas_w - 3 * pad) // 2
+    full_w = canvas_w - 2 * pad
+
+    def _fit(path: Path, max_w: int, max_h: int) -> Image.Image | None:
+        if not path.exists():
+            return None
+        im = Image.open(path).convert("RGB")
+        scale = min(max_w / max(1, im.width), max_h / max(1, im.height))
+        nw = max(1, int(round(im.width * scale)))
+        nh = max(1, int(round(im.height * scale)))
+        return im.resize((nw, nh), Image.LANCZOS)
+
+    thumb_cand = job_dir / "publishing" / "thumb-check.jpg"
+    if not thumb_cand.exists():
+        thumb_cand = job_dir / "publishing" / "thumb-ab-check.jpg"
+
+    thumb_im = _fit(thumb_cand, col_w, 560)
+    safe_im = _fit(job_dir / "safezone-check.jpg", col_w, 560)
+    scene_im = _fit(job_dir / "scene-review.jpg", full_w, 560)
+    cap_im = _fit(job_dir / "caption-review.jpg", full_w, 420)
+    ind_im = _fit(job_dir / indic_sheet, full_w, 360) if indic_sheet else None
+
+    top_row_h = max(
+        (thumb_im.height if thumb_im else 0),
+        (safe_im.height if safe_im else 0),
+    )
+    rows: list[tuple[str, Image.Image | None]] = [
+        ("SCENE PROGRESSION", scene_im),
+        ("CAPTION LEGIBILITY", cap_im),
+        ("INDIC SHAPING", ind_im),
+    ]
+    total_h = pad
+    if top_row_h > 0:
+        total_h += hdr_h + top_row_h + pad
+    for _, im in rows:
+        if im is not None:
+            total_h += hdr_h + im.height + pad
+    total_h = max(120, total_h)
+
+    master = Image.new("RGB", (canvas_w, total_h), "#0F141E")
+    draw = ImageDraw.Draw(master)
+    lbl_font = load_font(18, language="en", preset="editorial_clean", role="caption")
+    y = pad
+
+    if top_row_h > 0:
+        if thumb_im is not None:
+            draw.text((pad, y), "COVER / THUMB CHECK", font=lbl_font, fill="#FFD23F")
+            tx = pad + (col_w - thumb_im.width) // 2
+            master.paste(thumb_im, (tx, y + hdr_h))
+        if safe_im is not None:
+            rx_col = 2 * pad + col_w
+            draw.text((rx_col, y), "SAFE-ZONE CHECK", font=lbl_font, fill="#2EDC82")
+            sx = rx_col + (col_w - safe_im.width) // 2
+            master.paste(safe_im, (sx, y + hdr_h))
+        y += hdr_h + top_row_h + pad
+
+    for title, im in rows:
+        if im is not None:
+            draw.text((pad, y), title, font=lbl_font, fill="#9ED8FF")
+            ix = pad + (full_w - im.width) // 2
+            master.paste(im, (ix, y + hdr_h))
+            y += hdr_h + im.height + pad
+
+    out_path = job_dir / "qa-master-sheet.jpg"
+    master.save(out_path, quality=82)
+    return out_path.name
