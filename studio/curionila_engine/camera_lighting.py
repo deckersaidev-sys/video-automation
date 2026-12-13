@@ -85,6 +85,9 @@ class CameraRigCache:
         vig_f = self._build_vignette()
         self.vig_fg_w = np.clip(1.0 - vig_f * 0.30, 0.0, 1.0).astype(np.float32)
         self.vig_bg_w = np.clip(vig_f * 0.30, 0.0, 1.0).astype(np.float32)
+        fg_u8 = np.clip(self.vig_fg_w * 255.0, 0, 255).astype(np.uint8)
+        self.vig_fg_u8 = cv2.cvtColor(fg_u8, cv2.COLOR_GRAY2RGB)
+        self.vig_bg_u8 = cv2.cvtColor((255 - fg_u8).astype(np.uint8), cv2.COLOR_GRAY2RGB)
         self.vig_dark_scale = np.clip(1.0 - vig_f * 0.62, 0.35, 1.0).astype(np.float32)
         # Precomputed uint8 vignette attenuation (255 = full bright, ~140 = outer edge)
         self.vig_u8_full = cv2.cvtColor(np.clip(self.vig_dark_scale * 255.0, 0, 255).astype(np.uint8), cv2.COLOR_GRAY2RGB)
@@ -206,12 +209,19 @@ class CameraRigCache:
 
         if shot.parallax > 0:
             z_bg = max(1.02, z - shot.parallax * (1.0 + p))
-            cw_bg, ch_bg = bw / z_bg, bh / z_bg
-            x0_bg = min(max(cx * bw - cw_bg / 2, 0.0), bw - cw_bg)
-            y0_bg = min(max(cy * bh - ch_bg / 2, 0.0), bh - ch_bg)
-            M_bg = np.array([[self.w / cw_bg, 0, -x0_bg * (self.w / cw_bg)], [0, self.h / ch_bg, -y0_bg * (self.h / ch_bg)]], dtype=np.float32)
-            bg = cv2.warpAffine(bg_plate, M_bg, (self.w, self.h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101)
-            out = cv2.blendLinear(fg, bg, self.vig_fg_w, self.vig_bg_w)
+            cw_bg = max(2, min(bw, int(round(bw / z_bg))))
+            ch_bg = max(2, min(bh, int(round(bh / z_bg))))
+            x0_bg = min(max(int(round(cx * bw - cw_bg / 2)), 0), bw - cw_bg)
+            y0_bg = min(max(int(round(cy * bh - ch_bg / 2)), 0), bh - ch_bg)
+            bg = cv2.resize(
+                bg_plate[y0_bg : y0_bg + ch_bg, x0_bg : x0_bg + cw_bg],
+                (self.w, self.h),
+                interpolation=cv2.INTER_LINEAR,
+            )
+            out = cv2.add(
+                cv2.multiply(fg, self.vig_fg_u8, scale=1.0 / 255.0),
+                cv2.multiply(bg, self.vig_bg_u8, scale=1.0 / 255.0),
+            )
         else:
             out = fg
 

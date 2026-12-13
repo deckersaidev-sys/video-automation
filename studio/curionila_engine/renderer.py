@@ -30,10 +30,10 @@ from .motion_gfx import (
     CalloutSpec,
     ChapterCardSpec,
     composite_rgba,
+    draw_progress_bar_inplace,
     render_chapter_card,
     render_comparison_bars,
     render_hook_overlay,
-    render_progress_bar,
 )
 from .typography import (
     CaptionPhrase,
@@ -190,7 +190,11 @@ async def render_video_job(
     preview_only: bool = False,
     fps: int = 30,
     config_dir: Path | None = None,
-    encode_preset: str = "fast",
+    encode_preset: str = "veryfast",
+    crf: int = 19,
+    hook_overlay_rgba: Path | None = None,
+    hook_overlay_secs: float = 0.95,
+    hook_overlay_fade_s: float = 0.25,
 ) -> dict[str, Any]:
     ch = get_channel(spec.channel_slug, config_dir=config_dir)
     theme = get_channel_theme(ch)
@@ -209,7 +213,7 @@ async def render_video_job(
     work_dir = job_dir / "work"
     work_dir.mkdir(parents=True, exist_ok=True)
 
-    # 1. Generate narration audio + word boundaries + timeline assembly (tight Shorts pacing + hard/punch cuts)
+    # 1. Generate narration audio concurrently + word boundaries + timeline assembly
     pad_s = 0.42 if is_long else 0.16
     t_cursor = 0.0
     scenes_meta: list[dict[str, Any]] = []
@@ -223,10 +227,22 @@ async def render_video_job(
 
     kw_set = {k.lower() for k in spec.keywords}
 
+    tts_results = await asyncio.gather(
+        *(
+            generate_scene_audio(
+                sc.narration,
+                voice,
+                assets_dir / f"{idx + 1:02d}.mp3",
+                assets_dir / f"{idx + 1:02d}.json",
+                offline_tts=offline_tts,
+            )
+            for idx, sc in enumerate(spec.scenes)
+        )
+    )
+
     for idx, sc in enumerate(spec.scenes):
         mp3_path = assets_dir / f"{idx + 1:02d}.mp3"
-        json_path = assets_dir / f"{idx + 1:02d}.json"
-        _, bounds = await generate_scene_audio(sc.narration, voice, mp3_path, json_path, offline_tts=offline_tts)
+        _, bounds = tts_results[idx]
         raw_dur = probe_duration(mp3_path)
         scene_dur = math.ceil((raw_dur + pad_s) * fps) / fps
         sc_transition: TransitionKind = sc.transition or theme.default_transition  # type: ignore[assignment]
@@ -384,6 +400,22 @@ async def render_video_job(
         "crossfade": 0.28,
     }
 
+    hook_ov_bbox: tuple[int, int, int, int] | None = None
+    hook_ov_rgb: np.ndarray | None = None
+    hook_ov_alpha: np.ndarray | None = None
+    if hook_overlay_rgba is not None and hook_overlay_rgba.exists():
+        im_ov = Image.open(hook_overlay_rgba).convert("RGBA")
+        if im_ov.size != (width, height):
+            im_ov = im_ov.resize((width, height), Image.Resampling.LANCZOS)
+        arr_ov = np.asarray(im_ov)
+        ys, xs = np.nonzero(arr_ov[..., 3] > 2)
+        if len(ys) > 0:
+            hy0, hy1 = int(ys.min()), int(ys.max()) + 1
+            hx0, hx1 = int(xs.min()), int(xs.max()) + 1
+            hook_ov_bbox = (hy0, hy1, hx0, hx1)
+            hook_ov_rgb = arr_ov[hy0:hy1, hx0:hx1, :3].astype(np.float32)
+            hook_ov_alpha = arr_ov[hy0:hy1, hx0:hx1, 3:4].astype(np.float32) / 255.0
+
     def render_frame(t_s: float) -> np.ndarray:
         shot_idx = 0
         for idx, sh in enumerate(shots):
@@ -419,7 +451,12 @@ async def render_video_job(
         )
 
         # Hook Catch Engine (0.0s - 2.35s)
-        if t_s <= 2.35:
+        skip_banner_overlap = (
+            hook_ov_bbox is not None
+            and t_s <= hook_overlay_secs
+            and hook_preset in ("question_banner", "split_ab_tease")
+        )
+        if t_s <= 2.35 and not skip_banner_overlap:
             hook_rgba = render_hook_overlay(
                 width,
                 height,
@@ -433,10 +470,9 @@ async def render_video_job(
             if hook_preset in ("question_banner", "split_ab_tease"):
                 frame = cap_engine.draw_hook_banner_text(frame, hook_banner_txt, t_s)
 
-        # Continuous full-video progress bar (0% -> 100%)
+        # Continuous full-video progress bar (0% -> 100%) rendered directly in ROI
         if (spec.progress_bar == "full" and theme.progress_bar_default == "full" and not is_long) or spec.progress_bar == "always":
-            pb_rgba = render_progress_bar(width, height, t_s / max(0.01, total_dur), accent_norm)
-            frame = composite_rgba(frame, pb_rgba)
+            frame = draw_progress_bar_inplace(frame, t_s / max(0.01, total_dur), accent_norm)
 
         # 16:9 Chapter title cards
         for chap in chapters:
@@ -470,6 +506,16 @@ async def render_video_job(
         if t_s >= 2.2 and spec.disclosure_label:
             frame = cap_engine.overlay_badge(frame, spec.disclosure_label, pos=(46, 190 if height > width else 42))
 
+        # Inline top-sky hook title overlay (avoids a 2nd H.264 pass)
+        if hook_ov_bbox is not None and hook_ov_rgb is not None and hook_ov_alpha is not None and t_s <= hook_overlay_secs:
+            fade_st = max(0.05, hook_overlay_secs - hook_overlay_fade_s)
+            alpha_scale = 1.0 if t_s <= fade_st else max(0.0, 1.0 - (t_s - fade_st) / max(1e-4, hook_overlay_fade_s))
+            if alpha_scale > 0.01:
+                hy0, hy1, hx0, hx1 = hook_ov_bbox
+                a = hook_ov_alpha * alpha_scale
+                bg = frame[hy0:hy1, hx0:hx1].astype(np.float32)
+                frame[hy0:hy1, hx0:hx1] = np.clip(bg * (1.0 - a) + hook_ov_rgb * a, 0, 255).astype(np.uint8)
+
         return frame
 
     if preview_only:
@@ -494,8 +540,8 @@ async def render_video_job(
         music_drops=music_drops,
     )
 
-    # 4. Render video stream via pipe to ffmpeg
-    silent_mp4 = work_dir / "silent.mp4"
+    # 4. Single-pass H.264 + AAC encode & faststart mux via pipe to ffmpeg
+    dest_mp4 = job_dir / spec.out_filename
     nf = max(1, round(total_dur * fps))
     proc = subprocess.Popen(
         [
@@ -513,41 +559,22 @@ async def render_video_job(
             str(fps),
             "-i",
             "-",
+            "-i",
+            str(master_audio),
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a:0",
             "-c:v",
             "libx264",
             "-preset",
             encode_preset,
             "-crf",
-            "18",
+            str(crf),
+            "-g",
+            str(fps * 2),
             "-pix_fmt",
             "yuv420p",
-            str(silent_mp4),
-        ],
-        stdin=subprocess.PIPE,
-    )
-    assert proc.stdin is not None
-    for n in range(nf):
-        frame_rgb = render_frame(n / fps)
-        proc.stdin.write(frame_rgb.tobytes())
-    proc.stdin.close()
-    rc = proc.wait()
-    if rc != 0:
-        raise RuntimeError(f"ffmpeg video encode exited with code {rc}")
-
-    # 5. Mux final H.264 + AAC MP4
-    dest_mp4 = job_dir / spec.out_filename
-    subprocess.run(
-        [
-            "ffmpeg",
-            "-y",
-            "-v",
-            "error",
-            "-i",
-            str(silent_mp4),
-            "-i",
-            str(master_audio),
-            "-c:v",
-            "copy",
             "-c:a",
             "aac",
             "-ar",
@@ -560,8 +587,16 @@ async def render_video_job(
             f"{total_dur:.3f}",
             str(dest_mp4),
         ],
-        check=True,
+        stdin=subprocess.PIPE,
     )
+    assert proc.stdin is not None
+    for n in range(nf):
+        frame_rgb = render_frame(n / fps)
+        proc.stdin.write(frame_rgb.tobytes())
+    proc.stdin.close()
+    rc = proc.wait()
+    if rc != 0:
+        raise RuntimeError(f"ffmpeg video+audio encode exited with code {rc}")
 
     # 6. Write SRT matching exact reviewed script
     srt_text = "".join(

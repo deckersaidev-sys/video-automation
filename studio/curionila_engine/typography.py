@@ -155,7 +155,7 @@ def build_caption_phrases(
         if n + 1 < len(boundaries):
             nxt_st = offset_s + boundaries[n + 1]["offset"] / 1e7
             w_en = min(max(w_en, nxt_st), nxt_st)
-        clean_low = re.sub(r"[^\w]", "", frag.lower(), flags=re.UNICODE)
+        clean_low = frag.lower().strip(".,!?;:\"'()[]{}«»¡¿—–-।॥ \t\n")
         word_items.append(
             WordTiming(
                 text=frag,

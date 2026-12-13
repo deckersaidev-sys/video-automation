@@ -162,6 +162,27 @@ async def generate_scene_audio(
         boundaries = _synthesize_offline_speech(text, out_mp3)
     else:
         boundaries = await _edge_tts_scene(text, voice, out_mp3)
+        if not boundaries and out_mp3.exists() and out_mp3.stat().st_size > 200:
+            dur = max(0.35, probe_duration(out_mp3))
+            tokens = _split_words_preserve(text) or [text.strip() or "audio"]
+            start_pad = min(0.06, dur * 0.1)
+            usable = max(0.24, dur - start_pad * 2)
+            weights = [max(1, len(tok)) for tok in tokens]
+            total_w = max(1, sum(weights))
+            t_cur = start_pad
+            boundaries = []
+            for tok, wgt in zip(tokens, weights):
+                seg = usable * (wgt / total_w)
+                boundaries.append(
+                    {
+                        "offset": int(round(t_cur * 1e7)),
+                        "duration": int(round(max(0.08, seg) * 1e7)),
+                        "text": tok,
+                        "start_s": round(t_cur, 4),
+                        "end_s": round(t_cur + seg, 4),
+                    }
+                )
+                t_cur += seg
 
     out_json.write_text(json.dumps(boundaries, ensure_ascii=False, indent=2), "utf-8")
     meta_path.write_text(json.dumps(expected_meta, ensure_ascii=False, indent=2), "utf-8")
@@ -476,7 +497,7 @@ def master_audio_mix(
         check=True,
     )
 
-    # 4. Two-pass EBU R128 loudnorm targeting -14 LUFS, -1.8 dBTP (headroom for AAC encoder overshoot)
+    # 4. Two-pass EBU R128 loudnorm targeting -14 LUFS, -2.6 dBTP (lowpass=17.5k prevents AAC MDCT overshoot)
     pass1 = subprocess.run(
         [
             "ffmpeg",
@@ -484,7 +505,7 @@ def master_audio_mix(
             "-i",
             str(pre_norm),
             "-af",
-            "loudnorm=I=-14:TP=-1.8:LRA=7:print_format=json",
+            "lowpass=f=17500,loudnorm=I=-14:TP=-2.6:LRA=7:print_format=json",
             "-f",
             "null",
             "-",
@@ -497,13 +518,13 @@ def master_audio_mix(
     if m:
         stats = json.loads(m.group(0))
         ln_filter = (
-            f"loudnorm=I=-14:TP=-1.8:LRA=7:linear=true:"
+            f"lowpass=f=17500,loudnorm=I=-14:TP=-2.6:LRA=7:linear=true:"
             f"measured_I={stats['input_i']}:measured_TP={stats['input_tp']}:"
             f"measured_LRA={stats['input_lra']}:measured_thresh={stats['input_thresh']}:"
             f"offset={stats['target_offset']}"
         )
     else:
-        ln_filter = "loudnorm=I=-14:TP=-1.8:LRA=7"
+        ln_filter = "lowpass=f=17500,loudnorm=I=-14:TP=-2.6:LRA=7"
 
     ext = out_audio_path.suffix.lower()
     codec_args = ["-c:a", "pcm_s16le"] if ext == ".wav" else ["-c:a", "aac", "-b:a", "192k"]

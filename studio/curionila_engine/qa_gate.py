@@ -48,6 +48,23 @@ def lint_metadata(title: str, fb_caption: str | None = None, policy: dict[str, A
     return errs
 
 
+def _parse_fps(rate_str: str | None) -> float:
+    if not rate_str:
+        return 30.0
+    if "/" in rate_str:
+        num, den = rate_str.split("/", 1)
+        try:
+            d = float(den)
+            return float(num) / d if d > 0 else 30.0
+        except ValueError:
+            return 30.0
+    try:
+        v = float(rate_str)
+        return v if v > 0 else 30.0
+    except ValueError:
+        return 30.0
+
+
 def run_qa_gate(
     job_dir: Path,
     video_path: Path | None = None,
@@ -82,13 +99,83 @@ def run_qa_gate(
     if int(a_stream["sample_rate"]) != int(thresh["required_sample_rate"]) or int(a_stream["channels"]) != 2:
         failures.append(f"Invalid audio format {a_stream['sample_rate']}Hz {a_stream['channels']}ch")
 
-    # 2. Full decode verification
-    dec = _run("ffmpeg", "-v", "error", "-i", str(video), "-f", "null", "-")
-    if dec.returncode != 0 or dec.stderr.strip():
-        failures.append(f"Decode errors: {dec.stderr.strip()}")
+    dur = float(probe["format"]["duration"])
+    vid_fps = _parse_fps(v_stream.get("r_frame_rate") or v_stream.get("avg_frame_rate"))
+    nb_frames_raw = v_stream.get("nb_frames")
+    max_frame_idx = (
+        max(0, int(nb_frames_raw) - 1)
+        if nb_frames_raw and str(nb_frames_raw).isdigit() and int(nb_frames_raw) > 0
+        else max(0, int(round(dur * vid_fps)) - 2)
+    )
 
-    # 3. Loudness & true peak check via loudnorm stats
-    ln = _run("ffmpeg", "-hide_banner", "-i", str(video), "-af", "loudnorm=I=-14:TP=-1.0:LRA=7:print_format=json", "-f", "null", "-")
+    def _ts_to_fnum(t_s: float) -> int:
+        return max(0, min(max_frame_idx, int(round(max(0.0, t_s) * vid_fps))))
+
+    # Pre-plan all timestamps needed across frame0 + contact sheets
+    scenes = report["scenes"]
+    shots = [("cover 0.2s", 0.2)] + [(f"scene {s['scene']}", s["start"] + s["duration"] * 0.55) for s in scenes]
+    sz_sample_t = min(dur * 0.45, 3.0)
+
+    srt_path = video.with_suffix(".srt")
+    if not srt_path.exists():
+        srt_path = (job_dir / report["file"]).with_suffix(".srt")
+    srt_raw = srt_path.read_text("utf-8-sig") if srt_path.exists() else ""
+    cues_matches = re.findall(r"(\d+):(\d+):(\d+),(\d+) --> (\d+):(\d+):(\d+),(\d+)", srt_raw) if srt_raw else []
+    mids = [
+        ((int(c[0]) * 3600 + int(c[1]) * 60 + int(c[2]) + int(c[3]) / 1000) + (int(c[4]) * 3600 + int(c[5]) * 60 + int(c[6]) + int(c[7]) / 1000)) / 2
+        for c in cues_matches[:12]
+    ]
+    t_samples = [(s["scene"], s["start"] + s["duration"] * f) for s in scenes for f in (0.25, 0.75)]
+
+    all_ts = [0.0, sz_sample_t] + [t_s for _, t_s in shots] + mids + [tt for _, tt in t_samples]
+    unique_fnums = sorted({_ts_to_fnum(ts) for ts in all_ts})
+
+    # 2. Single-pass full video decode + batched select+scale JPEG extraction (eliminates ~33 ffmpeg spawns + duplicate decode)
+    for stale in assets_dir.glob("qa_sel_*.jpg"):
+        stale.unlink(missing_ok=True)
+    sel_expr = "+".join(f"eq(n\\,{fn})" for fn in unique_fnums)
+    scale_w = 540 if h > w else 960
+    dec = _run(
+        "ffmpeg",
+        "-y",
+        "-v",
+        "error",
+        "-i",
+        str(video),
+        "-vf",
+        f"select={sel_expr},scale={scale_w}:-2",
+        "-vsync",
+        "0",
+        str(assets_dir / "qa_sel_%04d.jpg"),
+    )
+    if dec.returncode != 0 or dec.stderr.strip():
+        failures.append(f"Decode errors: {dec.stderr.strip() or f'exit {dec.returncode}'}")
+
+    extracted = sorted(assets_dir.glob("qa_sel_*.jpg"))
+    frames_by_fnum: dict[int, Path] = {}
+    for fn, fp in zip(unique_fnums, extracted):
+        frames_by_fnum[fn] = fp
+
+    def _get_frame_img(t_s: float) -> Image.Image:
+        fn = _ts_to_fnum(t_s)
+        fp = frames_by_fnum.get(fn)
+        if fp is None and frames_by_fnum:
+            nearest_fn = min(frames_by_fnum.keys(), key=lambda k: abs(k - fn))
+            if abs(nearest_fn - fn) <= 2:
+                fp = frames_by_fnum[nearest_fn]
+        if fp is not None and fp.exists():
+            return Image.open(fp).convert("RGB")
+        # Defensive single-frame fallback only if select missed an edge index
+        fb = assets_dir / f"qa-fallback-{fn}.jpg"
+        subprocess.run(
+            ["ffmpeg", "-y", "-v", "error", "-ss", f"{t_s:.3f}", "-i", str(video), "-frames:v", "1", "-vf", f"scale={scale_w}:-2", str(fb)],
+            check=True,
+        )
+        frames_by_fnum[fn] = fb
+        return Image.open(fb).convert("RGB")
+
+    # 3. Loudness & true peak check via loudnorm stats (-vn skips redundant H.264 decode -> ~4x faster)
+    ln = _run("ffmpeg", "-hide_banner", "-i", str(video), "-vn", "-af", "loudnorm=I=-14:TP=-1.0:LRA=7:print_format=json", "-f", "null", "-")
     m = re.search(r"\{[^{}]*\"input_i\"[^{}]*\}", ln.stderr, re.DOTALL)
     lufs = None
     true_peak = None
@@ -127,18 +214,13 @@ def run_qa_gate(
         failures.append(f"Too few natural pauses ({pauses} < {thresh['min_pauses']})")
 
     # 5. Exact SRT comparison & timing check
-    srt_path = video.with_suffix(".srt")
-    if not srt_path.exists():
-        srt_path = (job_dir / report["file"]).with_suffix(".srt")
     if not srt_path.exists():
         failures.append(f"Missing SRT file: {srt_path.name}")
     else:
-        srt_raw = srt_path.read_text("utf-8-sig")
         sec = [
             int(hh) * 3600 + int(mm) * 60 + int(ss) + int(ms) / 1000.0
             for hh, mm, ss, ms in re.findall(r"(\d{2}):(\d{2}):(\d{2}),(\d{3})", srt_raw)
         ]
-        dur = float(probe["format"]["duration"])
         if not sec or not all(0 <= t <= dur + 0.2 for t in sec):
             failures.append("SRT timestamps out of bounds")
         norm = lambda s: re.sub(r"\s+", "", s)
@@ -147,73 +229,64 @@ def run_qa_gate(
             failures.append("SRT caption text does not match reviewed script")
 
     # 6. Frame-0 brightness check (prevents black FB thumbnails)
-    f0_luma = measure_frame0_luma(video, assets_dir)
+    f0_im = _get_frame_img(0.0).convert("L")
+    f0_luma = float(np.asarray(f0_im, dtype=np.float32).mean())
     if f0_luma < float(thresh["frame0_min_mean_luma"]):
         failures.append(f"Frame 0 too dark (mean luma {f0_luma:.1f} < {thresh['frame0_min_mean_luma']})")
 
     # 7. Title + caption policy lint
     failures.extend(lint_metadata(report.get("title", "Untitled"), fb_caption=fb_caption, policy=policy))
 
-    # 8. Visual contact sheets: scene-review, caption-review, timing-review, safezone-check, indic sheet
-    scenes = report["scenes"]
-    shots = [("cover 0.2s", 0.2)] + [(f"scene {s['scene']}", s["start"] + s["duration"] * 0.55) for s in scenes]
+    # 8. Visual contact sheets constructed from single-pass extracted frames
     thumb_w, thumb_h = (360, 640) if h > w else (480, 270)
     cols = 4
     rows = math.ceil(len(shots) / cols)
     scene_sheet = Image.new("RGB", (cols * thumb_w, rows * (thumb_h + 32)), "#0F141E")
     for idx, (lbl, t_s) in enumerate(shots):
-        fp = assets_dir / f"review-{idx}.png"
-        subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", f"{t_s:.3f}", "-i", str(video), "-frames:v", "1", str(fp)], check=True)
-        im = Image.open(fp).convert("RGB").resize((thumb_w, thumb_h))
+        im = _get_frame_img(t_s).resize((thumb_w, thumb_h))
         x, y = (idx % cols) * thumb_w, (idx // cols) * (thumb_h + 32)
         scene_sheet.paste(im, (x, y + 32))
         ImageDraw.Draw(scene_sheet).text((x + 10, y + 8), f"{lbl} @ {t_s:.1f}s", fill="white")
     scene_sheet.save(job_dir / "scene-review.jpg", quality=88)
 
     # Safe-zone verification sheet (draws YT Shorts / IG HUD exclusion overlays)
-    sz_sample_t = min(float(probe["format"]["duration"]) * 0.45, 3.0)
-    sz_fp = assets_dir / "sz-frame.png"
-    subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", f"{sz_sample_t:.3f}", "-i", str(video), "-frames:v", "1", str(sz_fp)], check=True)
-    sz_im = Image.open(sz_fp).convert("RGBA")
-    ov = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    target_sz = (540, 960) if h > w else (960, 540)
+    sz_im = _get_frame_img(sz_sample_t).resize(target_sz).convert("RGBA")
+    sw, sh = sz_im.size
+    ov = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
     ds = ImageDraw.Draw(ov)
     if h > w:
-        ds.rectangle((0, 0, w, 160), fill=(220, 60, 50, 75))  # YT top UI
-        ds.rectangle((890, 650, w, h), fill=(220, 60, 50, 75))  # YT right action buttons
-        ds.rectangle((0, 1500, w, h), fill=(220, 60, 50, 75))  # bottom caption/title HUD
-        ds.rectangle((80, 210, 880, 1450), outline=(46, 220, 130, 220), width=5)
+        ds.rectangle((0, 0, sw, int(sh * (160 / 1920))), fill=(220, 60, 50, 75))
+        ds.rectangle((int(sw * (890 / 1080)), int(sh * (650 / 1920)), sw, sh), fill=(220, 60, 50, 75))
+        ds.rectangle((0, int(sh * (1500 / 1920)), sw, sh), fill=(220, 60, 50, 75))
+        ds.rectangle(
+            (int(sw * (80 / 1080)), int(sh * (210 / 1920)), int(sw * (880 / 1080)), int(sh * (1450 / 1920))),
+            outline=(46, 220, 130, 220),
+            width=3,
+        )
     else:
-        ds.rectangle((120, 80, w - 120, h - 60), outline=(46, 220, 130, 220), width=5)
-    sz_out = Image.alpha_composite(sz_im, ov).convert("RGB").resize((540, 960) if h > w else (960, 540))
+        ds.rectangle((int(sw * (120 / 1920)), int(sh * (80 / 1080)), sw - int(sw * (120 / 1920)), sh - int(sh * (60 / 1080))), outline=(46, 220, 130, 220), width=3)
+    sz_out = Image.alpha_composite(sz_im, ov).convert("RGB")
     sz_out.save(job_dir / "safezone-check.jpg", quality=88)
 
     # Caption & timing sheets
-    cues_matches = re.findall(r"(\d+):(\d+):(\d+),(\d+) --> (\d+):(\d+):(\d+),(\d+)", srt_path.read_text("utf-8-sig")) if srt_path.exists() else []
-    mids = [
-        ((int(c[0]) * 3600 + int(c[1]) * 60 + int(c[2]) + int(c[3]) / 1000) + (int(c[4]) * 3600 + int(c[5]) * 60 + int(c[6]) + int(c[7]) / 1000)) / 2
-        for c in cues_matches[:12]
-    ]
     if mids:
         cw, ch_px = (430, 120) if h > w else (480, 96)
         c_rows = math.ceil(len(mids) / 3)
         cap_sheet = Image.new("RGB", (3 * cw, c_rows * ch_px), "#141820")
         for idx, tm in enumerate(mids):
-            cfp = assets_dir / f"cap-{idx}.png"
-            subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", f"{tm:.3f}", "-i", str(video), "-frames:v", "1", str(cfp)], check=True)
-            im = Image.open(cfp).convert("RGB")
-            crop = im.crop((0, int(h * 0.62), w, int(h * 0.80))) if h > w else im.crop((0, int(h * 0.72), w, h))
+            im = _get_frame_img(tm)
+            fw, fh = im.size
+            crop = im.crop((0, int(fh * 0.62), fw, int(fh * 0.80))) if h > w else im.crop((0, int(fh * 0.72), fw, fh))
             cap_sheet.paste(crop.resize((cw, ch_px)), ((idx % 3) * cw, (idx // 3) * ch_px))
         cap_sheet.save(job_dir / "caption-review.jpg", quality=85)
 
-    t_samples = [(s["scene"], s["start"] + s["duration"] * f) for s in scenes for f in (0.25, 0.75)]
     t_cols = 4
     t_rows = math.ceil(len(t_samples) / t_cols)
     tw_px, th_px = (240, 426) if h > w else (320, 180)
     t_sheet = Image.new("RGB", (t_cols * tw_px, t_rows * (th_px + 24)), "#11141B")
     for idx, (sc_num, tt) in enumerate(t_samples):
-        tfp = assets_dir / f"tim-{idx}.png"
-        subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", f"{tt:.3f}", "-i", str(video), "-frames:v", "1", str(tfp)], check=True)
-        im = Image.open(tfp).convert("RGB").resize((tw_px, th_px))
+        im = _get_frame_img(tt).resize((tw_px, th_px))
         x, y = (idx % t_cols) * tw_px, (idx // t_cols) * (th_px + 24)
         t_sheet.paste(im, (x, y + 24))
         ImageDraw.Draw(t_sheet).text((x + 6, y + 4), f"s{sc_num} @ {tt:.1f}s", fill="white")
@@ -238,7 +311,7 @@ def run_qa_gate(
         "passed": len(failures) == 0,
         "failures": failures,
         "aspect_ratio": f"{w}x{h}",
-        "duration_seconds": round(float(probe["format"]["duration"]), 3),
+        "duration_seconds": round(dur, 3),
         "audio": f"{a_stream['sample_rate']} Hz {a_stream['channels']}ch",
         "integrated_lufs": lufs,
         "true_peak_dbtp": true_peak,
@@ -330,3 +403,106 @@ def _build_qa_master_sheet(job_dir: Path, indic_sheet: str | None = None) -> str
     out_path = job_dir / "qa-master-sheet.jpg"
     master.save(out_path, quality=82)
     return out_path.name
+
+
+def build_batch_qa_sheet(job_dirs: list[Path], out_path: Path) -> Path:
+    """Combines cover/safezone/scenes/captions + telemetry for multiple jobs into one 1280px batch QA JPEG."""
+    canvas_w = 1280
+    pad = 14
+    hdr_h = 34
+    media_h = 276
+
+    def _fit_box(path: Path | None, max_w: int, max_h: int) -> Image.Image | None:
+        if path is None or not path.exists():
+            return None
+        with Image.open(path) as raw:
+            im = raw.convert("RGB")
+        scale = min(max_w / max(1, im.width), max_h / max(1, im.height))
+        nw = max(1, int(round(im.width * scale)))
+        nh = max(1, int(round(im.height * scale)))
+        return im.resize((nw, nh), Image.LANCZOS)
+
+    row_blocks: list[dict[str, Any]] = []
+    for jd in job_dirs:
+        qa_p = jd / "qa-technical.json"
+        rep_p = jd / "render-report.json"
+        qa = json.loads(qa_p.read_text("utf-8")) if qa_p.exists() else {}
+        rep = json.loads(rep_p.read_text("utf-8")) if rep_p.exists() else {}
+
+        pub = jd / "publishing"
+        cov: Path | None = pub / "thumb-check.jpg"
+        if cov is not None and not cov.exists():
+            cov = pub / "thumb-ab-check.jpg"
+        if cov is not None and not cov.exists():
+            cov_cands = sorted(pub.glob("cover-*.png")) + sorted(pub.glob("thumb-*.png"))
+            cov = cov_cands[0] if cov_cands else None
+
+        cover_im = _fit_box(cov, 250, media_h)
+        safe_im = _fit_box(jd / "safezone-check.jpg", 170, media_h)
+        scene_im = _fit_box(jd / "scene-review.jpg", 420, media_h)
+        ind_rel = (qa.get("sheets") or {}).get("indic_shaping_check")
+        cap_im = _fit_box(jd / "caption-review.jpg", 370, 178 if ind_rel else media_h)
+        ind_im = _fit_box(jd / ind_rel, 370, 88) if ind_rel else None
+
+        row_blocks.append(
+            {
+                "job_id": rep.get("job_id") or jd.name,
+                "slug": rep.get("channel_slug") or "?",
+                "style": rep.get("style") or "",
+                "passed": bool(qa.get("passed")),
+                "dur": qa.get("duration_seconds", rep.get("duration_seconds", 0)),
+                "lufs": qa.get("integrated_lufs"),
+                "peak": qa.get("true_peak_dbtp"),
+                "cover": cover_im,
+                "safe": safe_im,
+                "scene": scene_im,
+                "cap": cap_im,
+                "ind": ind_im,
+            }
+        )
+
+    row_h = hdr_h + media_h + pad
+    total_h = max(140, pad + len(row_blocks) * row_h + 6)
+    sheet = Image.new("RGB", (canvas_w, total_h), "#0C1018")
+    draw = ImageDraw.Draw(sheet)
+    lbl_font = load_font(18, language="en", preset="editorial_clean", role="heading")
+    sub_font = load_font(15, language="en", preset="editorial_clean", role="caption")
+
+    y = pad
+    for blk in row_blocks:
+        status_txt = "PASS" if blk["passed"] else "FAIL"
+        status_col = "#2EDC82" if blk["passed"] else "#EB4C42"
+        lufs_s = f"{blk['lufs']:.1f} LUFS" if isinstance(blk["lufs"], (int, float)) else "? LUFS"
+        pk_s = f"{blk['peak']:.1f} dBTP" if isinstance(blk["peak"], (int, float)) else ""
+        hdr = f"[{status_txt}] {blk['slug']} | {blk['job_id']} | {blk['dur']}s | {lufs_s} {pk_s} | {blk['style']}"
+        draw.rectangle((pad, y, canvas_w - pad, y + hdr_h - 4), fill="#161C28")
+        draw.text((pad + 10, y + 6), hdr, font=lbl_font, fill=status_col)
+
+        ry = y + hdr_h
+        col_specs = [
+            (pad, 250, blk["cover"], "COVER"),
+            (pad + 260, 170, blk["safe"], "SAFEZONE"),
+            (pad + 440, 420, blk["scene"], "SCENES"),
+        ]
+        for cx, cw_max, im, cap_lbl in col_specs:
+            draw.rectangle((cx, ry, cx + cw_max, ry + media_h), fill="#121722")
+            if im is not None:
+                sheet.paste(im, (cx + (cw_max - im.width) // 2, ry + (media_h - im.height) // 2))
+            draw.text((cx + 6, ry + 4), cap_lbl, font=sub_font, fill="#8FB8DE")
+
+        # Rightmost column: captions + optional Indic shaping strip
+        rx = pad + 870
+        rw_max = canvas_w - pad - rx
+        draw.rectangle((rx, ry, rx + rw_max, ry + media_h), fill="#121722")
+        if blk["cap"] is not None:
+            sheet.paste(blk["cap"], (rx + (rw_max - blk["cap"].width) // 2, ry + 22))
+        draw.text((rx + 6, ry + 4), "CAPTIONS", font=sub_font, fill="#FFD23F")
+        if blk["ind"] is not None:
+            iy = ry + media_h - blk["ind"].height - 4
+            sheet.paste(blk["ind"], (rx + (rw_max - blk["ind"].width) // 2, iy))
+
+        y += row_h
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    sheet.save(out_path, quality=84)
+    return out_path

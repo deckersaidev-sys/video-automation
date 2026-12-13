@@ -12,6 +12,7 @@ from .bridge_longform import generate_companion_shorts
 from .channel_themes import get_channel_theme
 from .config_loader import ChannelConfig, get_channel, load_channels, load_experiments, load_playbook
 from .covers import bake_hook_intro, generate_hook_title_rgba, generate_longform_ab_thumbnails, generate_short_cover
+from .fast_batch import dub_localize_batch, produce_batch, produce_one_job, submit_batch
 from .polls_pack import generate_poll_pack
 from .publisher_client import submit_job_to_server, submit_poll_pack_to_server
 from .qa_gate import run_qa_gate
@@ -23,13 +24,14 @@ def _accent_hex_for_channel(ch: ChannelConfig) -> str:
     return f"#{r:02X}{g:02X}{b:02X}"
 
 
-def _build_channel_brief(slug: str | None, config_dir: Path | None = None) -> dict:
+def _build_channel_brief(slug_or_slugs: str | list[str] | None, config_dir: Path | None = None) -> dict:
     pb = load_playbook(config_dir=config_dir)
     pb_channels = pb.get("channels") or {}
-    if slug:
+    exps = load_experiments(config_dir=config_dir)
+
+    def _single_dict(slug: str) -> dict:
         ch = get_channel(slug, config_dir=config_dir)
         theme = get_channel_theme(ch)
-        exps = load_experiments(config_dir=config_dir)
         lang_short = ch.language.split("-")[0].lower()
         voice = ch.voices.get(lang_short) or next(iter(ch.voices.values()), "")
         ch_pb = pb_channels.get(ch.slug) or {}
@@ -65,6 +67,40 @@ def _build_channel_brief(slug: str | None, config_dir: Path | None = None) -> di
             "active_experiments": active_exps,
         }
 
+    slugs: list[str] = (
+        [slug_or_slugs]
+        if isinstance(slug_or_slugs, str)
+        else [s for s in (slug_or_slugs or []) if s]
+    )
+    if len(slugs) == 1:
+        return _single_dict(slugs[0])
+
+    if len(slugs) >= 2:
+        multi: dict[str, dict] = {}
+        for s in slugs:
+            full = _single_dict(s)
+            compact = {
+                "language": full["language"],
+                "default_format": full["default_format"],
+                "voice": full["voice"],
+                "style_archetype": full["style_archetype"],
+                "caption_style": full["caption_style"],
+                "beat_interval_s": full["beat_interval_s"],
+                "art_direction": full["art_direction"],
+                "typography": full["typography"],
+                "color_lut": full["color_lut"],
+                "music_mood": full["music_mood"],
+                "hook_preset": full["hook_preset"],
+                "use_hook_intro_cover": full["use_hook_intro_cover"],
+                "pin_first_comment": full["pin_first_comment"],
+                "series": full["series"],
+                "next_ideas": [i.get("idea") if isinstance(i, dict) else i for i in full["next_todo_ideas"][:2]],
+            }
+            if full["active_experiments"]:
+                compact["active_experiments"] = full["active_experiments"]
+            multi[s] = compact
+        return multi
+
     reg = load_channels(config_dir=config_dir)
     summary: dict[str, dict] = {}
     for ch_slug, ch in reg.channels.items():
@@ -85,10 +121,10 @@ def main() -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     nb = sub.add_parser("next-brief", help="Print compact channel config + next playbook ideas + experiments JSON")
-    nb.add_argument("channel", nargs="?", default=None)
+    nb.add_argument("channel", nargs="*", default=[])
     nb.add_argument("--config-dir", type=Path, default=None)
 
-    pr = sub.add_parser("produce", help="Ingest art, render, build cover/hook intro, run QA, and emit compact summary")
+    pr = sub.add_parser("produce", help="Ingest art, single-pass render+hook, build cover, run fast QA, emit JSON")
     pr.add_argument("job_dir", type=Path)
     pr.add_argument("--hook", required=True)
     pr.add_argument("--hook-b", default=None)
@@ -96,6 +132,29 @@ def main() -> int:
     pr.add_argument("--fb-caption", default=None)
     pr.add_argument("--offline-tts", action="store_true")
     pr.add_argument("--skip-hook-bake", action="store_true")
+
+    pb_cmd = sub.add_parser("produce-batch", help="Compile & produce multiple compact jobs + 1 combined batch-qa-sheet.jpg")
+    pb_cmd.add_argument("batch_json", type=Path)
+    pb_cmd.add_argument("--out-root", type=Path, default=Path("outputs"))
+    pb_cmd.add_argument("--offline-tts", action="store_true")
+    pb_cmd.add_argument("--skip-hook-bake", action="store_true")
+    pb_cmd.add_argument("--qa-sheet", type=Path, default=None)
+    pb_cmd.add_argument("--config-dir", type=Path, default=None)
+
+    dl_cmd = sub.add_parser("dub-localize", help="Dub existing job across distinct-language channels reusing source art/")
+    dl_cmd.add_argument("source_job_dir", type=Path)
+    dl_cmd.add_argument("locales_json", type=Path)
+    dl_cmd.add_argument("--out-root", type=Path, default=Path("outputs"))
+    dl_cmd.add_argument("--offline-tts", action="store_true")
+    dl_cmd.add_argument("--skip-hook-bake", action="store_true")
+    dl_cmd.add_argument("--qa-sheet", type=Path, default=None)
+    dl_cmd.add_argument("--config-dir", type=Path, default=None)
+
+    sb_cmd = sub.add_parser("submit-batch", help="Submit multiple QA-passed job dirs (or a batch/locales JSON) in one call")
+    sb_cmd.add_argument("targets", nargs="+", type=Path)
+    sb_cmd.add_argument("--out-root", type=Path, default=Path("outputs"))
+    sb_cmd.add_argument("--server", default=os.environ.get("STUDIO_SERVER_URL", "http://127.0.0.1:4007"))
+    sb_cmd.add_argument("--secret", default=os.environ.get("STUDIO_API_SECRET", ""))
 
     r = sub.add_parser("render", help="Render a job directory containing job.json and art/")
     r.add_argument("job_dir", type=Path)
@@ -141,85 +200,60 @@ def main() -> int:
         return 0
 
     if args.cmd == "produce":
-        if args.art_files:
-            art_dir = args.job_dir / "art"
-            art_dir.mkdir(parents=True, exist_ok=True)
-            for idx, src in enumerate(args.art_files, 1):
-                with Image.open(Path(src)) as im:
-                    im.convert("RGB").save(art_dir / f"{idx:02d}.png")
-
-        spec = VideoJobSpec.from_json(args.job_dir / "job.json")
-        ch = get_channel(spec.channel_slug)
-        accent_hex = _accent_hex_for_channel(ch)
-        rep = asyncio.run(render_video_job(args.job_dir, spec, offline_tts=args.offline_tts))
-        vpath = args.job_dir / rep["file"]
-        hook_baked = False
-        if rep["format"] == "long":
-            cov_res = generate_longform_ab_thumbnails(
-                args.job_dir,
-                vpath,
-                args.hook,
-                args.hook_b or args.hook,
-                language=rep["language"],
-                preset=ch.typography,
-                accent=accent_hex,
-            )
-            cover_rel = f"publishing/{Path(cov_res['thumb_a']).name}"
-        else:
-            cov = generate_short_cover(
-                args.job_dir,
-                vpath,
-                args.hook,
-                language=rep["language"],
-                preset=ch.typography,
-                accent=accent_hex,
-            )
-            cover_rel = f"publishing/{cov.name}"
-            if ch.use_hook_intro_cover and not args.skip_hook_bake:
-                baked = vpath.with_name(vpath.stem + "-hooked.mp4")
-                hook_rgba = generate_hook_title_rgba(
-                    args.job_dir,
-                    args.hook,
-                    language=rep["language"],
-                    preset=ch.typography,
-                    accent=accent_hex,
-                )
-                bake_hook_intro(vpath, hook_rgba, baked, secs=0.95, fade_out_s=0.25)
-                src_srt = vpath.with_suffix(".srt")
-                if src_srt.exists():
-                    baked.with_suffix(".srt").write_text(src_srt.read_text("utf-8-sig"), "utf-8-sig")
-                rep["file"] = baked.name
-                (args.job_dir / "render-report.json").write_text(json.dumps(rep, ensure_ascii=False, indent=2), "utf-8")
-                hook_baked = True
-
-        fb_cap = args.fb_caption
-        cap_json = args.job_dir / "publishing" / "captions.json"
-        if fb_cap is None and cap_json.exists():
-            try:
-                fb_cap = json.loads(cap_json.read_text("utf-8")).get("facebook_caption")
-            except Exception:
-                fb_cap = None
-
-        qa = run_qa_gate(args.job_dir, fb_caption=fb_cap)
-        compact = {
-            "job_id": rep["job_id"],
-            "channel_slug": rep["channel_slug"],
-            "format": rep["format"],
-            "file": rep["file"],
-            "duration_seconds": qa["duration_seconds"],
-            "voice": rep["voice"],
-            "hook_baked": hook_baked,
-            "passed": qa["passed"],
-            "failures": qa["failures"],
-            "integrated_lufs": qa["integrated_lufs"],
-            "true_peak_dbtp": qa["true_peak_dbtp"],
-            "pauses": qa["pauses"],
-            "frame0_mean_luma": qa["frame0_mean_luma"],
-            "qa_master_sheet": (qa.get("sheets") or {}).get("qa_master_sheet"),
-            "cover": cover_rel,
-        }
+        compact = produce_one_job(
+            args.job_dir,
+            args.hook,
+            hook_b=args.hook_b,
+            art_files=args.art_files,
+            fb_caption=args.fb_caption,
+            offline_tts=args.offline_tts,
+            skip_hook_bake=args.skip_hook_bake,
+        )
         print(json.dumps(compact, ensure_ascii=False, separators=(",", ":")))
-        return 0 if qa["passed"] else 2
+        return 0 if compact["passed"] else 2
+
+    if args.cmd == "produce-batch":
+        spec_obj = json.loads(args.batch_json.read_text("utf-8"))
+        res = produce_batch(
+            spec_obj,
+            args.out_root,
+            offline_tts=args.offline_tts,
+            skip_hook_bake=args.skip_hook_bake,
+            config_dir=args.config_dir,
+            qa_sheet_path=args.qa_sheet,
+        )
+        print(json.dumps(res, ensure_ascii=False, separators=(",", ":")))
+        return 0 if res["all_passed"] else 2
+
+    if args.cmd == "dub-localize":
+        loc_obj = json.loads(args.locales_json.read_text("utf-8"))
+        res = dub_localize_batch(
+            args.source_job_dir,
+            loc_obj,
+            args.out_root,
+            offline_tts=args.offline_tts,
+            skip_hook_bake=args.skip_hook_bake,
+            config_dir=args.config_dir,
+            qa_sheet_path=args.qa_sheet,
+        )
+        print(json.dumps(res, ensure_ascii=False, separators=(",", ":")))
+        return 0 if res["all_passed"] else 2
+
+    if args.cmd == "submit-batch":
+        resolved_dirs: list[Path] = []
+        for t in args.targets:
+            if t.is_file() and t.suffix.lower() == ".json":
+                obj = json.loads(t.read_text("utf-8"))
+                items = obj if isinstance(obj, list) else (obj.get("locales") or obj.get("jobs") or [])
+                for it in items:
+                    jid = it.get("job_id")
+                    if jid:
+                        resolved_dirs.append(args.out_root / str(jid))
+            else:
+                resolved_dirs.append(t)
+        res = submit_batch(resolved_dirs, args.server, api_secret=args.secret)
+        print(json.dumps(res, ensure_ascii=False, separators=(",", ":")))
+        return 0 if res["submitted"] == res["total"] else 2
 
     if args.cmd == "render":
         spec = VideoJobSpec.from_json(args.job_dir / "job.json")
