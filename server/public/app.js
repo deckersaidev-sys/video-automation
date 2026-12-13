@@ -499,6 +499,7 @@ function renderChannels() {
         <p class="panel-desc">${esc(cfg.audience_region || "")} · Verified: <strong>${c.verified_published_count}/${c.human_verify_first_n}</strong></p>
         <p class="panel-desc">Shorts UTC: <code>${esc(slots || "—")}</code> · Long UTC: <code>${esc(lfSlots || "—")}</code></p>
         <div class="meta-row" style="margin-top:8px;">${tokenChips}</div>
+        <button type="button" class="btn btn-secondary ch-youtube" data-slug="${esc(c.slug)}">Connect YouTube</button>
         <div class="form-row">
           <label>Approval Mode
             <select class="select-input ch-mode" data-slug="${esc(c.slug)}">
@@ -518,6 +519,16 @@ function renderChannels() {
     })
     .join("");
 
+  grid.querySelectorAll(".ch-youtube").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      try {
+        const result = await api(`/api/oauth/google/url?channel_slug=${encodeURIComponent(btn.dataset.slug)}`);
+        window.location.assign(result.url);
+      } catch (err) {
+        toast(err.message);
+      }
+    });
+  });
   grid.querySelectorAll(".ch-mode").forEach((sel) => {
     sel.addEventListener("change", async () => {
       await api(`/api/channels/${sel.dataset.slug}`, { method: "PATCH", body: { approval_mode: sel.value } });

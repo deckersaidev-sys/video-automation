@@ -24,6 +24,34 @@ function makeTempEnv() {
   return { dir, dbPath, mediaDir, configs, db };
 }
 
+test("YouTube OAuth rejects unsolicited callbacks and issues unique opaque state", async () => {
+  const { db, dir, dbPath, mediaDir } = makeTempEnv();
+  db.close();
+  const oldId = process.env.GOOGLE_CLIENT_ID;
+  const oldSecret = process.env.GOOGLE_CLIENT_SECRET;
+  process.env.GOOGLE_CLIENT_ID = "test-client";
+  process.env.GOOGLE_CLIENT_SECRET = "test-secret";
+  const { app, db: serverDb } = buildServer({ dbPath, mediaDir, enableCron: false, studioApiSecret: "test-auth" });
+  try {
+    const headers = { "x-studio-secret": "test-auth" };
+    const invalid = await app.inject({ url: "/api/oauth/google/callback?code=fake&state=curionila-main" });
+    assert.equal(invalid.statusCode, 400);
+    const unknown = await app.inject({ url: "/api/oauth/google/url?channel_slug=unknown", headers });
+    assert.equal(unknown.statusCode, 400);
+    const first = await app.inject({ url: "/api/oauth/google/url?channel_slug=curionila-main", headers });
+    const second = await app.inject({ url: "/api/oauth/google/url?channel_slug=curionila-main", headers });
+    const nonce = new URL(first.json().url).searchParams.get("state");
+    assert.match(nonce!, /^[a-f0-9]{64}$/);
+    assert.notEqual(nonce, new URL(second.json().url).searchParams.get("state"));
+    assert.equal((serverDb.prepare("SELECT count(*) AS n FROM oauth_tokens WHERE provider = 'youtube' AND status = 'connected'").get() as any).n, 0);
+  } finally {
+    await app.close();
+    if (oldId === undefined) delete process.env.GOOGLE_CLIENT_ID; else process.env.GOOGLE_CLIENT_ID = oldId;
+    if (oldSecret === undefined) delete process.env.GOOGLE_CLIENT_SECRET; else process.env.GOOGLE_CLIENT_SECRET = oldSecret;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("12 channels seed and validate cleanly", () => {
   const { configs, db, dir } = makeTempEnv();
   try {

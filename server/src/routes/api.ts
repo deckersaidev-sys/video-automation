@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { FastifyInstance } from "fastify";
 import { google } from "googleapis";
+import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { AppConfigs, EnvConfig } from "../config.js";
 import { AppDb, getGlobalPause, setGlobalPause } from "../db/database.js";
@@ -521,11 +522,21 @@ export function registerApiRoutes(
     };
   });
 
+  const googleStates = new Map<string, { slug: string; expires: number }>();
   app.get("/api/oauth/google/url", async (req, reply) => {
     if (!process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET) {
       return reply.code(400).send({ error: "Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in environment first" });
     }
     const { channel_slug } = req.query as { channel_slug?: string };
+    const slug = channel_slug || "curionila-main";
+    if (!Object.hasOwn(configs.channelsFile.channels, slug)) {
+      return reply.code(400).send({ error: "Unknown channel" });
+    }
+    for (const [key, entry] of googleStates) {
+      if (entry.expires <= Date.now()) googleStates.delete(key);
+    }
+    const nonce = randomBytes(32).toString("hex");
+    googleStates.set(nonce, { slug, expires: Date.now() + 10 * 60 * 1000 });
     const oauth2 = new google.auth.OAuth2(
       process.env.GOOGLE_CLIENT_ID,
       process.env.GOOGLE_CLIENT_SECRET,
@@ -534,7 +545,7 @@ export function registerApiRoutes(
     const url = oauth2.generateAuthUrl({
       access_type: "offline",
       prompt: "consent",
-      state: channel_slug || "curionila-main",
+      state: nonce,
       scope: [
         "https://www.googleapis.com/auth/youtube.upload",
         "https://www.googleapis.com/auth/youtube.force-ssl",
@@ -546,6 +557,11 @@ export function registerApiRoutes(
 
   app.get("/api/oauth/google/callback", async (req, reply) => {
     const { code, state } = req.query as { code?: string; state?: string };
+    const pending = state ? googleStates.get(state) : undefined;
+    if (state) googleStates.delete(state);
+    if (!pending || pending.expires <= Date.now()) {
+      return reply.code(400).send({ error: "Invalid or expired OAuth state. Start Connect YouTube again." });
+    }
     if (!code || !process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET) {
       return reply.code(400).send({ error: "Missing OAuth code or Google credentials" });
     }
@@ -555,7 +571,20 @@ export function registerApiRoutes(
       `${env.publicBaseUrl}/api/oauth/google/callback`
     );
     const { tokens } = await oauth2.getToken(code);
-    const slug = state || "curionila-main";
+    const slug = pending.slug;
+    oauth2.setCredentials(tokens);
+    const result = await google.youtube({ version: "v3", auth: oauth2 }).channels.list({ part: ["snippet"], mine: true });
+    const channel = result.data.items?.[0];
+    const expected = configs.channelsFile.channels[slug];
+    const normalizeHandle = (value: string) => value.trim().replace(/^@/, "").toLowerCase();
+    const matches = expected.youtube_channel_id
+      ? channel?.id === expected.youtube_channel_id
+      : normalizeHandle(channel?.snippet?.customUrl || "") === normalizeHandle(expected.youtube_handle || "");
+    if (!channel?.id || !matches) {
+      return reply.code(400).send({ error: `Wrong YouTube channel. Select ${expected.youtube_handle} for ${expected.brand_name}.` });
+    }
+    const duplicate = db.prepare("SELECT account_key FROM oauth_tokens WHERE provider = 'youtube' AND remote_account_id = ? AND account_key <> ?").get(channel.id, `${slug}:youtube`);
+    if (duplicate) return reply.code(400).send({ error: "This YouTube channel is already connected to another studio channel" });
     const expIso = new Date(tokens.expiry_date || Date.now() + 3600 * 1000).toISOString();
     db.prepare(
       `INSERT INTO oauth_tokens (provider, account_key, channel_slug, access_token_enc, refresh_token_enc, expires_at, status, updated_at)
@@ -574,6 +603,8 @@ export function registerApiRoutes(
       expIso,
       new Date().toISOString()
     );
+    db.prepare("UPDATE oauth_tokens SET remote_account_id = ?, remote_account_name = ?, last_error = NULL WHERE provider = 'youtube' AND account_key = ?")
+      .run(channel.id, channel.snippet?.title || expected.brand_name, `${slug}:youtube`);
     return reply.redirect("/#channels");
   });
 
