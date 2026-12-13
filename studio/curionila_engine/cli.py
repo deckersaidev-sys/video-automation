@@ -9,12 +9,17 @@ from pathlib import Path
 from PIL import Image
 
 from .bridge_longform import generate_companion_shorts
-from .config_loader import get_channel, load_channels, load_experiments, load_playbook
-from .covers import bake_hook_intro, generate_longform_ab_thumbnails, generate_short_cover
+from .config_loader import ChannelConfig, get_channel, load_channels, load_experiments, load_playbook
+from .covers import bake_hook_intro, generate_hook_title_rgba, generate_longform_ab_thumbnails, generate_short_cover
 from .polls_pack import generate_poll_pack
 from .publisher_client import submit_job_to_server, submit_poll_pack_to_server
 from .qa_gate import run_qa_gate
-from .renderer import VideoJobSpec, render_video_job
+from .renderer import VideoJobSpec, _accent_for_channel, render_video_job
+
+
+def _accent_hex_for_channel(ch: ChannelConfig) -> str:
+    r, g, b = _accent_for_channel(ch)
+    return f"#{r:02X}{g:02X}{b:02X}"
 
 
 def _build_channel_brief(slug: str | None, config_dir: Path | None = None) -> dict:
@@ -96,7 +101,7 @@ def main() -> int:
     q.add_argument("job_dir", type=Path)
     q.add_argument("--fb-caption", default=None)
 
-    c = sub.add_parser("cover", help="Generate 9:16 cover + optional 0.7s hook bake, or 16:9 A/B thumbs")
+    c = sub.add_parser("cover", help="Generate 9:16 cover + optional top-sky hook bake, or 16:9 A/B thumbs")
     c.add_argument("job_dir", type=Path)
     c.add_argument("--hook", required=True)
     c.add_argument("--hook-b", default=None)
@@ -140,20 +145,41 @@ def main() -> int:
 
         spec = VideoJobSpec.from_json(args.job_dir / "job.json")
         ch = get_channel(spec.channel_slug)
+        accent_hex = _accent_hex_for_channel(ch)
         rep = asyncio.run(render_video_job(args.job_dir, spec, offline_tts=args.offline_tts))
         vpath = args.job_dir / rep["file"]
         hook_baked = False
         if rep["format"] == "long":
             cov_res = generate_longform_ab_thumbnails(
-                args.job_dir, vpath, args.hook, args.hook_b or args.hook, language=rep["language"]
+                args.job_dir,
+                vpath,
+                args.hook,
+                args.hook_b or args.hook,
+                language=rep["language"],
+                preset=ch.typography,
+                accent=accent_hex,
             )
             cover_rel = f"publishing/{Path(cov_res['thumb_a']).name}"
         else:
-            cov = generate_short_cover(args.job_dir, vpath, args.hook, language=rep["language"])
+            cov = generate_short_cover(
+                args.job_dir,
+                vpath,
+                args.hook,
+                language=rep["language"],
+                preset=ch.typography,
+                accent=accent_hex,
+            )
             cover_rel = f"publishing/{cov.name}"
             if ch.use_hook_intro_cover and not args.skip_hook_bake:
                 baked = vpath.with_name(vpath.stem + "-hooked.mp4")
-                bake_hook_intro(vpath, cov, baked, secs=0.7)
+                hook_rgba = generate_hook_title_rgba(
+                    args.job_dir,
+                    args.hook,
+                    language=rep["language"],
+                    preset=ch.typography,
+                    accent=accent_hex,
+                )
+                bake_hook_intro(vpath, hook_rgba, baked, secs=0.95, fade_out_s=0.25)
                 src_srt = vpath.with_suffix(".srt")
                 if src_srt.exists():
                     baked.with_suffix(".srt").write_text(src_srt.read_text("utf-8-sig"), "utf-8-sig")
@@ -203,17 +229,45 @@ def main() -> int:
 
     if args.cmd == "cover":
         rep = json.loads((args.job_dir / "render-report.json").read_text("utf-8"))
+        ch = get_channel(rep["channel_slug"])
+        accent_hex = _accent_hex_for_channel(ch)
         vpath = args.job_dir / rep["file"]
         if rep["format"] == "long":
             res = generate_longform_ab_thumbnails(
-                args.job_dir, vpath, args.hook, args.hook_b or args.hook, language=rep["language"]
+                args.job_dir,
+                vpath,
+                args.hook,
+                args.hook_b or args.hook,
+                language=rep["language"],
+                preset=ch.typography,
+                accent=accent_hex,
             )
             print(json.dumps({k: str(v) for k, v in res.items()}, indent=2))
         else:
-            cov = generate_short_cover(args.job_dir, vpath, args.hook, language=rep["language"])
+            cov = generate_short_cover(
+                args.job_dir,
+                vpath,
+                args.hook,
+                language=rep["language"],
+                preset=ch.typography,
+                accent=accent_hex,
+            )
             if args.bake_hook_secs > 0:
                 baked = vpath.with_name(vpath.stem + "-hooked.mp4")
-                bake_hook_intro(vpath, cov, baked, secs=args.bake_hook_secs)
+                hook_rgba = generate_hook_title_rgba(
+                    args.job_dir,
+                    args.hook,
+                    language=rep["language"],
+                    preset=ch.typography,
+                    accent=accent_hex,
+                )
+                bake_hook_intro(
+                    vpath,
+                    hook_rgba,
+                    baked,
+                    secs=args.bake_hook_secs,
+                    fade_out_s=min(0.25, args.bake_hook_secs * 0.3),
+                )
                 src_srt = vpath.with_suffix(".srt")
                 if src_srt.exists():
                     baked.with_suffix(".srt").write_text(src_srt.read_text("utf-8-sig"), "utf-8-sig")

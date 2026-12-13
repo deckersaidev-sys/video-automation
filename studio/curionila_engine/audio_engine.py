@@ -19,7 +19,7 @@ SAMPLE_RATE = 48000
 
 @dataclass
 class SfxEvent:
-    kind: str  # hook_impact | whoosh | riser | pop | tick | chime
+    kind: str  # hook_impact | whoosh | riser | pop | tick | chime | reveal_hit | cut_tick
     at_s: float
     gain: float = 0.45
 
@@ -143,8 +143,20 @@ async def generate_scene_audio(
     reuse_existing: bool = True,
 ) -> tuple[Path, list[dict]]:
     out_mp3.parent.mkdir(parents=True, exist_ok=True)
-    if reuse_existing and out_mp3.exists() and out_json.exists() and out_mp3.stat().st_size > 200:
-        return out_mp3, json.loads(out_json.read_text("utf-8"))
+    meta_path = out_json.with_suffix(".meta.json")
+    expected_meta = {"voice": voice, "text": text, "offline": bool(offline_tts)}
+    if (
+        reuse_existing
+        and out_mp3.exists()
+        and out_json.exists()
+        and meta_path.exists()
+        and out_mp3.stat().st_size > 200
+    ):
+        try:
+            if json.loads(meta_path.read_text("utf-8")) == expected_meta:
+                return out_mp3, json.loads(out_json.read_text("utf-8"))
+        except Exception:
+            pass
 
     if offline_tts:
         boundaries = _synthesize_offline_speech(text, out_mp3)
@@ -152,11 +164,12 @@ async def generate_scene_audio(
         boundaries = await _edge_tts_scene(text, voice, out_mp3)
 
     out_json.write_text(json.dumps(boundaries, ensure_ascii=False, indent=2), "utf-8")
+    meta_path.write_text(json.dumps(expected_meta, ensure_ascii=False, indent=2), "utf-8")
     return out_mp3, boundaries
 
 
 def synthesize_sfx(kind: str, out_wav: Path, sr: int = SAMPLE_RATE) -> Path:
-    """Procedural CC0 sound effects (hook_impact, whoosh, riser, pop, tick, chime)."""
+    """Procedural CC0 sound effects (hook_impact, whoosh, riser, pop, tick, chime, reveal_hit, cut_tick)."""
     out_wav.parent.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(42)
 
@@ -198,6 +211,27 @@ def synthesize_sfx(kind: str, out_wav: Path, sr: int = SAMPLE_RATE) -> Path:
         dur = 0.07
         t = np.linspace(0, dur, int(dur * sr), endpoint=False)
         mono = (np.sin(2 * np.pi * 1650 * t) * 0.5 + np.sin(2 * np.pi * 3100 * t) * 0.25) * np.exp(-t * 55.0) * 0.55
+    elif kind == "cut_tick":
+        dur = 0.055
+        t = np.linspace(0, dur, int(dur * sr), endpoint=False)
+        noise = rng.standard_normal(len(t))
+        b, a = signal.butter(2, [1400 / (sr / 2), 4800 / (sr / 2)], btype="band")
+        clk = signal.lfilter(b, a, noise) * np.exp(-t * 75.0) * 0.45
+        tone = np.sin(2 * np.pi * 1250.0 * t) * np.exp(-t * 68.0) * 0.35
+        mono = (clk + tone) * 0.50
+    elif kind == "reveal_hit":
+        dur = 0.42
+        t = np.linspace(0, dur, int(dur * sr), endpoint=False)
+        freq = 115.0 * np.exp(-t * 14.0) + 46.0
+        sub = np.sin(2 * np.pi * np.cumsum(freq) / sr) * np.exp(-t * 9.0) * 0.55
+        pop_f = 620.0 * np.exp(-t * 32.0) + 190.0
+        snap = np.sin(2 * np.pi * np.cumsum(pop_f) / sr) * np.exp(-t * 24.0) * 0.45
+        bell = (
+            0.38 * np.sin(2 * np.pi * 880.0 * t) * np.exp(-t * 6.5)
+            + 0.28 * np.sin(2 * np.pi * 1318.51 * t) * np.exp(-t * 7.5)
+            + 0.18 * np.sin(2 * np.pi * 1760.0 * t) * np.exp(-t * 9.0)
+        )
+        mono = (sub + snap + bell) * 0.78
     else:  # chime
         dur = 0.9
         t = np.linspace(0, dur, int(dur * sr), endpoint=False)
@@ -210,8 +244,14 @@ def synthesize_sfx(kind: str, out_wav: Path, sr: int = SAMPLE_RATE) -> Path:
     return out_wav
 
 
-def synthesize_music_bed(mood: str, duration_s: float, out_wav: Path, sr: int = SAMPLE_RATE) -> Path:
-    """Procedural copyright-free ambient music bed matched to channel mood."""
+def synthesize_music_bed(
+    mood: str,
+    duration_s: float,
+    out_wav: Path,
+    sr: int = SAMPLE_RATE,
+    music_drops: Iterable[tuple[float, float]] = (),
+) -> Path:
+    """Procedural copyright-free ambient music bed matched to channel mood with breath gaps."""
     out_wav.parent.mkdir(parents=True, exist_ok=True)
     n = max(sr, int(math.ceil(duration_s * sr)))
     t = np.linspace(0, n / sr, n, endpoint=False)
@@ -275,10 +315,26 @@ def synthesize_music_bed(mood: str, duration_s: float, out_wav: Path, sr: int = 
     left = signal.lfilter(b, a, pad_l * 0.5 + pulse)
     right = signal.lfilter(b, a, pad_r * 0.5 + pulse * 0.92)
 
+    # Smooth breath drops before key reveals / ending
+    drop_env = np.ones(n, dtype=np.float64)
+    ramp = 0.07
+    for d0, d1 in music_drops:
+        if d1 <= d0:
+            continue
+        in_win = (t >= d0) & (t <= d1)
+        if not np.any(in_win):
+            continue
+        tw = t[in_win]
+        ramp_in = np.minimum(1.0, (tw - d0) / ramp)
+        ramp_out = np.minimum(1.0, (d1 - tw) / ramp)
+        depth = 0.5 * (1.0 - np.cos(np.pi * np.minimum(ramp_in, ramp_out)))
+        att = 1.0 - (1.0 - 0.06) * depth
+        drop_env[in_win] = np.minimum(drop_env[in_win], att)
+
     # Fade in/out
     fade_in = np.minimum(1.0, t / 0.35)
     fade_out = np.minimum(1.0, np.maximum(0.0, (duration_s - t) / 0.6))
-    gain = 0.22 * cfg["warmth"] * fade_in * fade_out
+    gain = 0.22 * cfg["warmth"] * fade_in * fade_out * drop_env
     stereo = np.stack([left * gain, right * gain], axis=1).astype(np.float32)
     sf.write(out_wav, stereo, sr)
     return out_wav
@@ -291,10 +347,11 @@ def master_audio_mix(
     total_duration_s: float,
     out_audio_path: Path,
     work_dir: Path,
+    music_drops: Iterable[tuple[float, float]] = (),
 ) -> Path:
     """
     Combines scene voice clips with broadcast EQ/compression, music bed with
-    sidechain ducking, timestamped SFX cues, and two-pass EBU R128 loudnorm (-14 LUFS).
+    deep sidechain ducking and breath gaps, timestamped SFX cues, and two-pass EBU R128 loudnorm (-14 LUFS).
     """
     work_dir.mkdir(parents=True, exist_ok=True)
     out_audio_path.parent.mkdir(parents=True, exist_ok=True)
@@ -321,7 +378,7 @@ def master_audio_mix(
 
     # 2. Synthesize music bed and cached SFX cues
     music_wav = work_dir / f"music_{music_mood}.wav"
-    synthesize_music_bed(music_mood, total_duration_s + 0.5, music_wav)
+    synthesize_music_bed(music_mood, total_duration_s + 0.5, music_wav, music_drops=music_drops)
 
     sfx_dir = work_dir / "sfx"
     sfx_list = [ev for ev in sfx_events if 0.0 <= ev.at_s < max(0.2, total_duration_s - 0.1)]
@@ -340,12 +397,12 @@ def master_audio_mix(
         )
         sfx_labels.append(f"[sx{idx}]")
 
-    # 3. Mix voice + sidechain-ducked music + SFX -> pre_norm.wav
+    # 3. Mix voice + deeply sidechain-ducked music (-4.3 dB bed + 12:1 sidechain) + SFX -> pre_norm.wav
     pre_norm = work_dir / "pre_norm.wav"
     mix_flt = (
         f"[0:a]asplit=2[v_main][v_sc];"
-        f"[1:a]aresample={SAMPLE_RATE},volume=0.85[mus];"
-        f"[mus][v_sc]sidechaincompress=threshold=0.015:ratio=6:attack=35:release=280:makeup=1[ducked];"
+        f"[1:a]aresample={SAMPLE_RATE},volume=0.52[mus];"
+        f"[mus][v_sc]sidechaincompress=threshold=0.010:ratio=12:attack=18:release=220:level_sc=1.5:makeup=1[ducked];"
     )
     all_mix_inputs = ["[v_main]", "[ducked]", *sfx_labels]
     mix_flt += "".join(sfx_filters)

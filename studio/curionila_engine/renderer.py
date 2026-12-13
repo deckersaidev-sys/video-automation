@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import math
+import re
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -15,6 +16,7 @@ from PIL import Image, ImageDraw
 from .audio_engine import SfxEvent, generate_scene_audio, master_audio_mix, probe_duration
 from .camera_lighting import (
     CameraRigCache,
+    ShotBeat,
     ShotSpec,
     TransitionKind,
     apply_atmosphere,
@@ -30,6 +32,7 @@ from .motion_gfx import (
     render_chapter_card,
     render_comparison_bars,
     render_hook_overlay,
+    render_progress_bar,
 )
 from .typography import (
     CaptionPhrase,
@@ -54,6 +57,7 @@ class SceneSpec:
     lut: str | None = None
     parallax: float = 0.03
     callout: dict[str, Any] | None = None  # {"trigger_word": ..., "big": ..., "small": ..., "number": ..., "compare": [...]}
+    beats: list[dict[str, Any]] | None = None  # [{"trigger_word"|"at_rel_s", "zoom_delta", "cx_offset", "cy_offset", "angle_deg"}]
 
 
 @dataclass
@@ -68,10 +72,12 @@ class VideoJobSpec:
     out_filename: str = "output.mp4"
     keywords: list[str] = field(default_factory=list)
     scenes: list[SceneSpec] = field(default_factory=list)
-    disclosure_label: str = "Illustration. Not to scale."
+    disclosure_label: str = ""
     style_family: str = ""
     cta_variant: str = ""
     sources: list[str] = field(default_factory=list)
+    progress_bar: str = "full"  # "full" | "none" | "always"
+    caption_y_pct: float | None = None
 
     @classmethod
     def from_json(cls, path: Path) -> "VideoJobSpec":
@@ -111,8 +117,8 @@ def _draw_number_callout(
     accent_rgb: tuple[int, int, int],
 ) -> np.ndarray:
     h, w = frame_rgb.shape[:2]
-    p = min(1.0, max(0.0, (t_s - callout.start_s) / 0.65))
-    fade = min(1.0, (t_s - callout.start_s) / 0.18, (callout.end_s - t_s) / 0.22)
+    p = min(1.0, max(0.0, (t_s - callout.start_s) / 0.42))
+    fade = min(1.0, (t_s - callout.start_s) / 0.14, (callout.end_s - t_s) / 0.20)
     if fade <= 0.02:
         return frame_rgb
 
@@ -133,27 +139,39 @@ def _draw_number_callout(
 
     big_txt = callout.big_text
     if callout.target_number is not None and p < 0.99:
+        m_suf = re.search(r"\d+(.*)$", callout.big_text.strip())
+        suffix = m_suf.group(1) if m_suf else ""
         val = int(round(callout.target_number * ease_in_out_cubic(p)))
-        big_txt = f"{val:,}"
+        big_txt = f"{val:,}{suffix}"
 
-    f_big = load_font(124 if h > w else 98, language=language, preset=preset, role="heading", script=script)
-    f_small = load_font(38 if h > w else 34, language=language, preset=preset, role="caption", script=script)
+    f_big = load_font(146 if h > w else 108, language=language, preset=preset, role="heading", script=script)
+    f_small = load_font(46 if h > w else 36, language=language, preset=preset, role="caption", script=script)
 
-    card = Image.new("RGBA", (w, 320), (0, 0, 0, 0))
+    card = Image.new("RGBA", (w, 290), (0, 0, 0, 0))
     dc = ImageDraw.Draw(card)
     alpha = int(255 * fade)
+    bw = int(max(dc.textlength(big_txt, font=f_big), dc.textlength(callout.small_text or "", font=f_small)) + 96)
+    bw = min(w - 96, max(360, bw))
+    bx0 = (w - bw) // 2
+    dc.rounded_rectangle(
+        (bx0, 14, bx0 + bw, 272),
+        radius=28,
+        fill=(10, 14, 22, int(172 * fade)),
+        outline=accent_rgb + (int(190 * fade),),
+        width=3,
+    )
     dc.text(
-        (w // 2, 120),
+        (w // 2, 108),
         big_txt,
         font=f_big,
         fill=(255, 255, 255, alpha),
         anchor="mm",
-        stroke_width=8,
+        stroke_width=9,
         stroke_fill=(8, 12, 20, alpha),
     )
     if callout.small_text:
         dc.text(
-            (w // 2, 215),
+            (w // 2, 214),
             callout.small_text,
             font=f_small,
             fill=accent_rgb + (alpha,),
@@ -162,12 +180,12 @@ def _draw_number_callout(
             stroke_fill=(8, 12, 20, alpha),
         )
 
-    y_top = 340 if h > w else 220
+    y_top = 215 if h > w else 150
     arr = np.asarray(card, dtype=np.float32)
     alpha_map = arr[..., 3:4] / 255.0
     fg = arr[..., :3]
-    bg = frame_rgb[y_top : y_top + 320, 0:w].astype(np.float32)
-    frame_rgb[y_top : y_top + 320, 0:w] = np.clip(bg * (1.0 - alpha_map) + fg * alpha_map, 0, 255).astype(np.uint8)
+    bg = frame_rgb[y_top : y_top + 290, 0:w].astype(np.float32)
+    frame_rgb[y_top : y_top + 290, 0:w] = np.clip(bg * (1.0 - alpha_map) + fg * alpha_map, 0, 255).astype(np.uint8)
     return frame_rgb
 
 
@@ -188,6 +206,7 @@ async def render_video_job(
     preset = ch.typography
     script = ch.font_script
     accent = _accent_for_channel(ch)
+    accent_norm = (accent[0] / 255.0, accent[1] / 255.0, accent[2] / 255.0)
 
     art_dir = job_dir / "art"
     assets_dir = job_dir / "assets" / lang_short
@@ -195,8 +214,8 @@ async def render_video_job(
     work_dir = job_dir / "work"
     work_dir.mkdir(parents=True, exist_ok=True)
 
-    # 1. Generate narration audio + word boundaries + timeline assembly (with 0.15s J-cut overlap option)
-    pad_s = 0.42 if is_long else 0.32
+    # 1. Generate narration audio + word boundaries + timeline assembly (tight Shorts pacing + hard/punch cuts)
+    pad_s = 0.42 if is_long else 0.16
     t_cursor = 0.0
     scenes_meta: list[dict[str, Any]] = []
     shots: list[ShotSpec] = []
@@ -205,6 +224,7 @@ async def render_video_job(
     callouts: list[CalloutSpec] = []
     chapters: list[ChapterCardSpec] = []
     sfx_events: list[SfxEvent] = [SfxEvent("hook_impact", 0.0, gain=0.52)]
+    music_drops: list[tuple[float, float]] = []
 
     kw_set = {k.lower() for k in spec.keywords}
 
@@ -215,9 +235,58 @@ async def render_video_job(
         raw_dur = probe_duration(mp3_path)
         scene_dur = math.ceil((raw_dur + pad_s) * fps) / fps
 
-        # J-cut: visual transition leads audio slightly on non-first scenes
-        j_lead = 0.15 if (idx > 0 and t_cursor > 0.25) else 0.0
+        # J-cut only when transition is non-hard-cut
+        j_lead = 0.0 if sc.transition == "hard_cut" else (0.12 if (idx > 0 and t_cursor > 0.25) else 0.0)
         shot_start = max(0.0, t_cursor - j_lead)
+
+        # Build mid-scene punch-in beats (explicit or auto every ~2.4s snapped to word boundaries)
+        shot_beats: list[ShotBeat] = []
+        if sc.beats:
+            for b_cfg in sc.beats:
+                trig = b_cfg.get("trigger_word")
+                if trig:
+                    b_t = _find_trigger_time(bounds, trig, t_cursor)
+                else:
+                    b_t = t_cursor + float(b_cfg.get("at_rel_s", 2.4))
+                if shot_start + 0.35 < b_t < t_cursor + scene_dur - 0.35:
+                    shot_beats.append(
+                        ShotBeat(
+                            at_s=b_t,
+                            zoom_delta=float(b_cfg.get("zoom_delta", 0.10)),
+                            cx_offset=float(b_cfg.get("cx_offset", 0.0)),
+                            cy_offset=float(b_cfg.get("cy_offset", 0.0)),
+                            angle_deg=float(b_cfg.get("angle_deg", 0.0)),
+                        )
+                    )
+        elif not is_long and scene_dur > 3.5:
+            rel_t = 2.4
+            step_idx = 0
+            while rel_t < scene_dur - 1.1:
+                target_abs = t_cursor + rel_t
+                if bounds:
+                    nearest = min(bounds, key=lambda b: abs((t_cursor + b["offset"] / 1e7) - target_abs))
+                    b_t = t_cursor + nearest["offset"] / 1e7
+                else:
+                    b_t = target_abs
+                if shot_start + 0.4 < b_t < t_cursor + scene_dur - 0.5:
+                    shot_beats.append(
+                        ShotBeat(
+                            at_s=b_t,
+                            zoom_delta=0.10 if step_idx % 2 == 0 else 0.17,
+                            cx_offset=0.0 if step_idx % 2 == 0 else (0.02 if idx % 2 == 0 else -0.02),
+                            cy_offset=-0.02 if step_idx % 2 == 0 else -0.03,
+                            angle_deg=0.6 if step_idx % 2 == 0 else -0.6,
+                        )
+                    )
+                step_idx += 1
+                rel_t += 2.4
+
+        shot_beats.sort(key=lambda b: b.at_s)
+        dedup_beats: list[ShotBeat] = []
+        for bt in shot_beats:
+            if not dedup_beats or bt.at_s - dedup_beats[-1].at_s >= 0.8:
+                dedup_beats.append(bt)
+                sfx_events.append(SfxEvent("cut_tick", bt.at_s, gain=0.22))
 
         shot = ShotSpec(
             image_key=sc.image_key,
@@ -231,11 +300,15 @@ async def render_video_job(
             parallax=sc.parallax,
             lut=sc.lut or ch.color_lut,
             particle_vy=-10.0 if idx % 2 == 0 else 8.0,
+            beats=dedup_beats,
         )
         shots.append(shot)
 
         if idx > 0:
-            sfx_events.append(SfxEvent("whoosh", max(0.0, shot_start - 0.10), gain=0.34))
+            if sc.transition == "hard_cut":
+                sfx_events.append(SfxEvent("cut_tick", shot_start, gain=0.26))
+            else:
+                sfx_events.append(SfxEvent("whoosh", max(0.0, shot_start - 0.10), gain=0.34))
 
         if sc.chapter_title and is_long:
             chapters.append(ChapterCardSpec(index=len(chapters) + 1, title=sc.chapter_title, start_s=t_cursor))
@@ -243,7 +316,7 @@ async def render_video_job(
 
         if sc.callout:
             c_st = _find_trigger_time(bounds, sc.callout.get("trigger_word", 0), t_cursor)
-            c_en = min(t_cursor + scene_dur - 0.2, c_st + 3.2)
+            c_en = min(t_cursor + scene_dur - 0.15, c_st + 2.6)
             cmp = sc.callout.get("compare")
             bar_cmp = (str(cmp[0]), float(cmp[1]), str(cmp[2]), float(cmp[3])) if cmp and len(cmp) == 4 else None
             callouts.append(
@@ -258,7 +331,11 @@ async def render_video_job(
                     end_s=c_en,
                 )
             )
-            sfx_events.append(SfxEvent("pop", c_st, gain=0.42))
+            sfx_events.append(SfxEvent("reveal_hit", c_st, gain=0.68))
+            music_drops.append((max(0.0, c_st - 0.35), c_st + 0.10))
+
+        if idx == len(spec.scenes) - 1 and len(spec.scenes) >= 3:
+            music_drops.append((max(0.0, t_cursor - 0.25), t_cursor + 0.05))
 
         phrases.extend(build_caption_phrases(bounds, sc.narration, t_cursor, keywords=kw_set))
         srt_cues.extend(build_srt_cues(bounds, sc.narration, t_cursor))
@@ -285,8 +362,8 @@ async def render_video_job(
 
     # Payoff riser + ending debate chime
     if total_dur > 4.5:
-        sfx_events.append(SfxEvent("riser", max(1.0, total_dur * 0.52 - 1.1), gain=0.30))
-        sfx_events.append(SfxEvent("chime", max(1.5, total_dur - 2.6), gain=0.30))
+        sfx_events.append(SfxEvent("riser", max(1.0, total_dur * 0.52 - 1.1), gain=0.28))
+        sfx_events.append(SfxEvent("chime", max(1.5, total_dur - 1.9), gain=0.28))
 
     # 2. Initialize visual rig & caption engine
     rig = CameraRigCache(art_dir, width, height, lut_name=ch.color_lut)
@@ -297,9 +374,17 @@ async def render_video_job(
         preset=preset,
         script=script,
         accent_rgb=accent,
+        center_y_pct=spec.caption_y_pct,
     )
     hook_preset = spec.hook_preset or ch.hook_preset
     hook_banner_txt = spec.hook_banner or (spec.scenes[0].heading if spec.scenes else spec.title)
+    transition_durs = {
+        "hard_cut": 0.0,
+        "zoom_punch_cut": 0.14,
+        "whip_pan": 0.20,
+        "light_leak": 0.24,
+        "crossfade": 0.28,
+    }
 
     def render_frame(t_s: float) -> np.ndarray:
         shot_idx = 0
@@ -310,13 +395,14 @@ async def render_video_job(
         cur_shot = shots[shot_idx]
         frame = rig.sample_camera(cur_shot, t_s)
 
-        # Dynamic beat-matched transition near end of shot
-        xf_dur = 0.34
-        if shot_idx + 1 < len(shots) and t_s > cur_shot.end_s - xf_dur:
+        # Dynamic beat-matched transition near end of shot (0s on hard_cut)
+        if shot_idx + 1 < len(shots):
             nxt_shot = shots[shot_idx + 1]
-            nxt_frame = rig.sample_camera(nxt_shot, t_s)
-            prog = (t_s - (cur_shot.end_s - xf_dur)) / xf_dur
-            frame = apply_transition(frame, nxt_frame, prog, nxt_shot.transition)
+            xf_dur = transition_durs.get(nxt_shot.transition, 0.24)
+            if xf_dur > 0.0 and t_s > cur_shot.end_s - xf_dur:
+                nxt_frame = rig.sample_camera(nxt_shot, t_s)
+                prog = (t_s - (cur_shot.end_s - xf_dur)) / xf_dur
+                frame = apply_transition(frame, nxt_frame, prog, nxt_shot.transition)
 
         lut_name = cur_shot.lut or ch.color_lut
         frame = apply_atmosphere(frame, rig, t_s, 1.0 / fps, lut_name=lut_name, particle_vy=cur_shot.particle_vy)
@@ -329,12 +415,17 @@ async def render_video_job(
                 t_s,
                 hook_preset,  # type: ignore[arg-type]
                 hook_banner_txt,
-                accent_rgb=(accent[0] / 255.0, accent[1] / 255.0, accent[2] / 255.0),
+                accent_rgb=accent_norm,
             )
             if hook_rgba is not None:
                 frame = composite_rgba(frame, hook_rgba)
             if hook_preset in ("question_banner", "split_ab_tease"):
                 frame = cap_engine.draw_hook_banner_text(frame, hook_banner_txt, t_s)
+
+        # Continuous full-video progress bar (0% -> 100%)
+        if (spec.progress_bar == "full" and not is_long) or spec.progress_bar == "always":
+            pb_rgba = render_progress_bar(width, height, t_s / max(0.01, total_dur), accent_norm)
+            frame = composite_rgba(frame, pb_rgba)
 
         # 16:9 Chapter title cards
         for chap in chapters:
@@ -346,7 +437,7 @@ async def render_video_job(
                     chap.index,
                     chap.title,
                     cp,
-                    accent_rgb=(accent[0] / 255.0, accent[1] / 255.0, accent[2] / 255.0),
+                    accent_rgb=accent_norm,
                 )
                 frame = composite_rgba(frame, c_rgba)
 
@@ -364,9 +455,9 @@ async def render_video_job(
         if active_phrase is not None:
             frame = cap_engine.overlay_phrase(frame, active_phrase, t_s)
 
-        # Subtle disclosure label OUTSIDE the 0-2.2s hook window
+        # Subtle disclosure label only when explicitly set
         if t_s >= 2.2 and spec.disclosure_label:
-            frame = cap_engine.overlay_badge(frame, spec.disclosure_label, pos=(46, 175 if height > width else 42))
+            frame = cap_engine.overlay_badge(frame, spec.disclosure_label, pos=(46, 190 if height > width else 42))
 
         return frame
 
@@ -380,9 +471,17 @@ async def render_video_job(
             previews.append(str(out_p))
         return {"mode": "preview", "previews": previews, "duration_seconds": total_dur}
 
-    # 3. Master audio (EQ + sidechain music + SFX + 2-pass -14 LUFS)
+    # 3. Master audio (EQ + deep sidechain music + breath gaps + SFX + 2-pass -14 LUFS)
     master_audio = work_dir / "master_audio.wav"
-    master_audio_mix(scenes_meta, sfx_events, ch.music_mood, total_dur, master_audio, work_dir / "audio_tmp")
+    master_audio_mix(
+        scenes_meta,
+        sfx_events,
+        ch.music_mood,
+        total_dur,
+        master_audio,
+        work_dir / "audio_tmp",
+        music_drops=music_drops,
+    )
 
     # 4. Render video stream via pipe to ffmpeg
     silent_mp4 = work_dir / "silent.mp4"

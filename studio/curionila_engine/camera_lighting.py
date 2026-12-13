@@ -1,14 +1,14 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
 import cv2
 import numpy as np
 
-TransitionKind = Literal["crossfade", "whip_pan", "light_leak", "zoom_punch_cut"]
+TransitionKind = Literal["hard_cut", "crossfade", "whip_pan", "light_leak", "zoom_punch_cut"]
 
 
 def ease_in_out_cubic(x: float) -> float:
@@ -21,6 +21,15 @@ def ease_out_back(x: float) -> float:
     c1 = 1.70158
     c3 = c1 + 1
     return 1 + c3 * ((x - 1) ** 3) + c1 * ((x - 1) ** 2)
+
+
+@dataclass
+class ShotBeat:
+    at_s: float
+    zoom_delta: float = 0.10
+    cx_offset: float = 0.0
+    cy_offset: float = 0.0
+    angle_deg: float = 0.0
 
 
 @dataclass
@@ -37,6 +46,7 @@ class ShotSpec:
     handheld_amp: float = 0.004
     lut: str | None = None
     particle_vy: float = -10.0
+    beats: list[ShotBeat] = field(default_factory=list)
 
 
 def _build_lut_tables() -> dict[str, np.ndarray]:
@@ -108,7 +118,7 @@ class CameraRigCache:
                 raise RuntimeError(f"Failed to read art image {key}")
             rgb = cv2.cvtColor(raw, cv2.COLOR_BGR2RGB)
             sh, sw = rgb.shape[:2]
-            tw, th = int(self.w * 1.16), int(self.h * 1.16)
+            tw, th = int(self.w * 1.28), int(self.h * 1.28)
             sc = max(tw / sw, th / sh)
             resized = cv2.resize(rgb, (math.ceil(sw * sc), math.ceil(sh * sc)), interpolation=cv2.INTER_LANCZOS4)
             y0 = (resized.shape[0] - th) // 2
@@ -150,17 +160,36 @@ class CameraRigCache:
 
     def sample_camera(self, shot: ShotSpec, t_s: float) -> np.ndarray:
         plate, bg_plate = self.get_plate(shot.image_key)
-        dur = max(0.15, shot.end_s - shot.start_s + 0.35)
+        dur = max(0.15, shot.end_s - shot.start_s + 0.25)
         p = ease_in_out_cubic(min(1.0, max(0.0, (t_s - shot.start_s) / dur)))
 
         punch = 0.0
         dt_shot = t_s - shot.start_s
-        if dt_shot < 0.28:
-            punch = 0.045 * (1.0 - ease_in_out_cubic(dt_shot / 0.28))
+        if 0.0 <= dt_shot < 0.24:
+            punch = 0.045 * (1.0 - ease_in_out_cubic(dt_shot / 0.24))
 
-        z = shot.z0 + (shot.z1 - shot.z0) * p + punch
-        cx = shot.c0[0] + (shot.c1[0] - shot.c0[0]) * p
-        cy = shot.c0[1] + (shot.c1[1] - shot.c0[1]) * p
+        beat_zoom = 0.0
+        beat_cx = 0.0
+        beat_cy = 0.0
+        beat_angle = 0.0
+        active_beat: ShotBeat | None = None
+        for b in shot.beats:
+            if b.at_s <= t_s:
+                active_beat = b
+            else:
+                break
+        if active_beat is not None:
+            beat_zoom = active_beat.zoom_delta
+            beat_cx = active_beat.cx_offset
+            beat_cy = active_beat.cy_offset
+            beat_angle = active_beat.angle_deg
+            dt_beat = t_s - active_beat.at_s
+            if dt_beat < 0.14:
+                punch += 0.035 * (1.0 - ease_in_out_cubic(dt_beat / 0.14))
+
+        z = max(1.02, shot.z0 + (shot.z1 - shot.z0) * p + punch + beat_zoom)
+        cx = shot.c0[0] + (shot.c1[0] - shot.c0[0]) * p + beat_cx
+        cy = shot.c0[1] + (shot.c1[1] - shot.c0[1]) * p + beat_cy
 
         drift_x = shot.handheld_amp * math.sin(t_s * 1.45 + 0.3)
         drift_y = shot.handheld_amp * math.cos(t_s * 1.15 + 1.1)
@@ -182,8 +211,14 @@ class CameraRigCache:
             y0_bg = min(max(cy * bh - ch_bg / 2, 0.0), bh - ch_bg)
             M_bg = np.array([[self.w / cw_bg, 0, -x0_bg * (self.w / cw_bg)], [0, self.h / ch_bg, -y0_bg * (self.h / ch_bg)]], dtype=np.float32)
             bg = cv2.warpAffine(bg_plate, M_bg, (self.w, self.h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101)
-            return cv2.blendLinear(fg, bg, self.vig_fg_w, self.vig_bg_w)
-        return fg
+            out = cv2.blendLinear(fg, bg, self.vig_fg_w, self.vig_bg_w)
+        else:
+            out = fg
+
+        if abs(beat_angle) > 0.05:
+            R = cv2.getRotationMatrix2D((self.w / 2.0, self.h / 2.0), beat_angle, 1.0)
+            out = cv2.warpAffine(out, R, (self.w, self.h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101)
+        return out
 
 
 def apply_color_lut(rgb: np.ndarray, lut_name: str) -> np.ndarray:
@@ -194,6 +229,9 @@ def apply_color_lut(rgb: np.ndarray, lut_name: str) -> np.ndarray:
 
 
 def apply_transition(img_a: np.ndarray, img_b: np.ndarray, progress: float, kind: TransitionKind) -> np.ndarray:
+    if kind == "hard_cut":
+        return img_b
+
     p = ease_in_out_cubic(progress)
     h, w = img_a.shape[:2]
 
@@ -223,12 +261,12 @@ def apply_transition(img_a: np.ndarray, img_b: np.ndarray, progress: float, kind
         return blended
 
     if kind == "zoom_punch_cut":
-        if p < 0.5:
-            scale = 1.0 + 0.10 * (p * 2.0)
+        if p < 0.78:
+            scale = 1.0 + 0.16 * (p / 0.78)
             cw, ch = int(w / scale), int(h / scale)
             x0, y0 = (w - cw) // 2, (h - ch) // 2
             return cv2.resize(img_a[y0 : y0 + ch, x0 : x0 + cw], (w, h), interpolation=cv2.INTER_LINEAR)
-        return cv2.addWeighted(img_a, max(0.0, 1.0 - (p - 0.5) * 2.0), img_b, min(1.0, (p - 0.5) * 2.0), 0)
+        return img_b
 
     return cv2.addWeighted(img_a, 1.0 - p, img_b, p, 0)
 

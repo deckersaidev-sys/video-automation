@@ -201,7 +201,7 @@ def run_qa_gate(
             cfp = assets_dir / f"cap-{idx}.png"
             subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", f"{tm:.3f}", "-i", str(video), "-frames:v", "1", str(cfp)], check=True)
             im = Image.open(cfp).convert("RGB")
-            crop = im.crop((0, int(h * 0.54), w, int(h * 0.78))) if h > w else im.crop((0, int(h * 0.72), w, h))
+            crop = im.crop((0, int(h * 0.62), w, int(h * 0.80))) if h > w else im.crop((0, int(h * 0.72), w, h))
             cap_sheet.paste(crop.resize((cw, ch_px)), ((idx % 3) * cw, (idx // 3) * ch_px))
         cap_sheet.save(job_dir / "caption-review.jpg", quality=85)
 

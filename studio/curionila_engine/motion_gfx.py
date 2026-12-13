@@ -75,7 +75,7 @@ def render_hook_overlay(
     0.0s - 2.2s Hook Catch Engine using PyCairo vector shapes.
     Designed to preserve safe zones & maximize stayed-to-watch retention.
     """
-    if t_s > 2.35:
+    if t_s > 2.35 or preset == "mystery_meter":
         return None
 
     surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, width, height)
@@ -140,17 +140,33 @@ def render_hook_overlay(
         ctx.set_source_rgba(accent_rgb[0], accent_rgb[1], accent_rgb[2], 0.95 * fade_out)
         ctx.fill()
 
-    elif preset == "mystery_meter":
-        bw = safe_w * 0.82
-        bh = 22
-        bx = (width - bw) / 2
-        by = 230 if is_vertical else 92
-        _rounded_rect(ctx, bx, by, bw, bh, 11)
-        ctx.set_source_rgba(0.10, 0.12, 0.18, 0.78 * fade_out)
-        ctx.fill()
-        fill_p = min(0.92, 0.18 + 0.74 * ease_in_out_cubic(t_s / 2.2))
-        _rounded_rect(ctx, bx + 3, by + 3, (bw - 6) * fill_p, bh - 6, 8)
-        ctx.set_source_rgba(accent_rgb[0], accent_rgb[1], accent_rgb[2], 0.96 * fade_out)
+    return _surface_to_rgba(surface)
+
+
+def render_progress_bar(
+    width: int,
+    height: int,
+    progress: float,
+    accent_rgb: tuple[float, float, float] = (1.0, 0.77, 0.25),
+) -> np.ndarray:
+    """Continuous 0->100% progress bar positioned safely below the platform top HUD."""
+    surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, width, height)
+    ctx = cairo.Context(surface)
+    is_vertical = height > width
+    margin = 56 if is_vertical else 96
+    bw = width - margin * 2
+    bh = 8
+    by = 166 if is_vertical else 18
+
+    _rounded_rect(ctx, margin, by, bw, bh, 4)
+    ctx.set_source_rgba(0.08, 0.11, 0.16, 0.55)
+    ctx.fill()
+
+    fill_p = min(1.0, max(0.0, progress))
+    fill_w = bw * fill_p
+    if fill_w >= 6.0:
+        _rounded_rect(ctx, margin, by, fill_w, bh, 4)
+        ctx.set_source_rgba(accent_rgb[0], accent_rgb[1], accent_rgb[2], 0.94)
         ctx.fill()
 
     return _surface_to_rgba(surface)
@@ -167,39 +183,44 @@ def render_comparison_bars(
     val_b: float,
     accent_rgb: tuple[float, float, float] = (1.0, 0.77, 0.25),
 ) -> np.ndarray:
-    """Renders crisp animated horizontal comparison bars via PyCairo."""
+    """Renders crisp animated horizontal comparison bars via PyCairo at phone-legible scale."""
     surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, width, height)
     ctx = cairo.Context(surface)
     is_vertical = height > width
-    box_w = width * (0.76 if is_vertical else 0.52)
-    box_h = 175
+    box_w = width * (0.84 if is_vertical else 0.56)
+    box_h = 268 if is_vertical else 220
     bx = (width - box_w) / 2
-    by = 690 if is_vertical else 520
+    by = 650 if is_vertical else 500
 
-    _rounded_rect(ctx, bx, by, box_w, box_h, 20)
-    ctx.set_source_rgba(0.06, 0.08, 0.12, 0.82 * alpha)
+    _rounded_rect(ctx, bx, by, box_w, box_h, 22)
+    ctx.set_source_rgba(0.06, 0.08, 0.12, 0.86 * alpha)
     ctx.fill()
 
     max_v = max(val_a, val_b, 1e-6)
     p = ease_in_out_cubic(progress)
-    bar_max_w = box_w - 60
+    bar_max_w = box_w - 64
+    font_sz = 50 if is_vertical else 38
+    row_step = 112 if is_vertical else 90
+    ry0 = by + (64 if is_vertical else 54)
+    bar_h = 28
 
     for row, (lbl, val, col) in enumerate(
         [(label_a, val_a, accent_rgb), (label_b, val_b, (0.55, 0.78, 0.95))]
     ):
-        ry = by + 44 + row * 72
+        ry = ry0 + row * row_step
         ctx.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
-        ctx.set_font_size(24)
-        ctx.set_source_rgba(0.95, 0.96, 0.98, alpha)
-        ctx.move_to(bx + 30, ry)
+        ctx.set_font_size(font_sz)
+        ctx.set_source_rgba(0.96, 0.97, 0.99, alpha)
+        ctx.move_to(bx + 32, ry)
         ctx.show_text(f"{lbl}: {val * p:.0f}")
 
-        _rounded_rect(ctx, bx + 30, ry + 12, bar_max_w, 18, 9)
-        ctx.set_source_rgba(1.0, 1.0, 1.0, 0.15 * alpha)
+        bar_y = ry + (16 if is_vertical else 14)
+        _rounded_rect(ctx, bx + 32, bar_y, bar_max_w, bar_h, 12)
+        ctx.set_source_rgba(1.0, 1.0, 1.0, 0.16 * alpha)
         ctx.fill()
 
-        fill_w = max(12.0, bar_max_w * (val / max_v) * p)
-        _rounded_rect(ctx, bx + 30, ry + 12, fill_w, 18, 9)
+        fill_w = max(16.0, bar_max_w * (val / max_v) * p)
+        _rounded_rect(ctx, bx + 32, bar_y, fill_w, bar_h, 12)
         ctx.set_source_rgba(col[0], col[1], col[2], alpha)
         ctx.fill()
 

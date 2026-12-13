@@ -55,14 +55,105 @@ def _load_clean_cover_bg(job_dir: Path, video_path: Path, t_s: float, size: tupl
     return _extract_frame(video_path, t_s, size)
 
 
-def _fit_lines(draw: ImageDraw.ImageDraw, lines: list[str], max_w: int, language: str, preset: str, start_sz: int):
+def _fit_lines(
+    draw: ImageDraw.ImageDraw,
+    lines: list[str],
+    max_w: int,
+    language: str,
+    preset: str,
+    start_sz: int,
+    role: str = "heading",
+):
     sz = start_sz
-    while sz > 44:
-        f = load_font(sz, language=language, preset=preset, role="heading")
+    while sz > 38:
+        f = load_font(sz, language=language, preset=preset, role=role)
         if all(draw.textlength(l, font=f) <= max_w for l in lines):
             return f
-        sz -= 6
-    return load_font(sz, language=language, preset=preset, role="heading")
+        sz -= 4
+    return load_font(sz, language=language, preset=preset, role=role)
+
+
+def _draw_top_sky_title(
+    img_rgba: Image.Image,
+    lines: list[str],
+    language: str,
+    preset: str,
+    accent: str,
+    series_badge: str = "",
+    soft_scrim: bool = True,
+) -> None:
+    """Draws the hook title cleanly in the upper sky zone (y=185..445) in the channel's caption font."""
+    import numpy as np
+
+    w, h = img_rgba.size
+    if soft_scrim:
+        scrim_h = 460
+        ys = np.linspace(0.0, 1.0, scrim_h, dtype=np.float32)
+        alpha_col = np.where(ys < 0.55, 112.0, 112.0 * (1.0 - (ys - 0.55) / 0.45))
+        scrim = np.zeros((h, w, 4), dtype=np.uint8)
+        scrim[:scrim_h, :, 0] = 10
+        scrim[:scrim_h, :, 1] = 14
+        scrim[:scrim_h, :, 2] = 24
+        scrim[:scrim_h, :, 3] = np.clip(alpha_col[:, None], 0, 112).astype(np.uint8)
+        composited = Image.alpha_composite(img_rgba, Image.fromarray(scrim, mode="RGBA"))
+        img_rgba.paste(composited)
+
+    d = ImageDraw.Draw(img_rgba)
+    lang_short = language.split("-")[0].lower()
+    is_indic = lang_short in ("hi", "ml")
+    start_sz = 88 if not is_indic else 74
+    font = _fit_lines(d, lines, w - 140, language=language, preset=preset, start_sz=start_sz, role="caption")
+    lh = font.size * 1.18
+    total_txt_h = lh * len(lines)
+    y0 = 205 if total_txt_h <= 235 else max(182, 435 - total_txt_h)
+
+    if series_badge:
+        bf = load_font(28, language=language, preset=preset, role="caption")
+        bw = int(d.textlength(series_badge, font=bf)) + 36
+        d.rounded_rectangle(((w - bw) // 2, 145, (w + bw) // 2, 185), radius=12, fill=(10, 14, 24, 185))
+        d.text((w / 2, 165), series_badge, font=bf, fill=accent, anchor="mm")
+        y0 = max(y0, 202)
+
+    stroke_w = max(6, font.size // 12)
+    for i, line in enumerate(lines):
+        col = accent if i == len(lines) - 1 else "#FFFFFF"
+        ly = y0 + i * lh
+        # Soft drop shadow
+        d.text((w / 2, ly + 6), line, font=font, fill=(8, 12, 20, 175), anchor="ma")
+        d.text(
+            (w / 2, ly),
+            line,
+            font=font,
+            fill=col,
+            anchor="ma",
+            stroke_width=stroke_w,
+            stroke_fill="#080C14",
+        )
+
+
+def generate_hook_title_rgba(
+    job_dir: Path,
+    hook_lines: str,
+    language: str = "es",
+    preset: str = "cinematic_serif_sans",
+    accent: str = "#FFD23F",
+    series_badge: str = "",
+) -> Path:
+    """Renders a transparent 1080x1920 RGBA hook title overlay leaving the central subject uncovered."""
+    w, h = 1080, 1920
+    canvas = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    lang_short = language.split("-")[0].lower()
+    is_indic = lang_short in ("hi", "ml")
+    lines = [l.strip() if is_indic else l.strip().upper() for l in hook_lines.split("|") if l.strip()]
+    if not lines:
+        lines = ["CURIONILA"]
+
+    _draw_top_sky_title(canvas, lines, language=language, preset=preset, accent=accent, series_badge=series_badge, soft_scrim=False)
+    pub = job_dir / "publishing"
+    pub.mkdir(parents=True, exist_ok=True)
+    out = pub / f"hook-title-{lang_short}.png"
+    canvas.save(out)
+    return out
 
 
 def generate_short_cover(
@@ -77,16 +168,7 @@ def generate_short_cover(
 ) -> Path:
     """Unified 9:16 Shorts cover generator supporting Latin, Hindi Devanagari, and Malayalam via HarfBuzz/raqm."""
     w, h = 1080, 1920
-    img = _load_clean_cover_bg(job_dir, video_path, t_s, (w, h))
-
-    top, bot = 310, 880
-    band = img.crop((0, top, w, bot)).filter(ImageFilter.GaussianBlur(18))
-    band = Image.blend(band, Image.new("RGB", band.size, (18, 12, 32)), 0.64)
-    img.paste(band, (0, top))
-
-    d = ImageDraw.Draw(img)
-    d.rectangle((0, top, w, top + 12), fill=accent)
-    d.rectangle((0, bot - 12, w, bot), fill=accent)
+    img = _load_clean_cover_bg(job_dir, video_path, t_s, (w, h)).convert("RGBA")
 
     lang_short = language.split("-")[0].lower()
     is_indic = lang_short in ("hi", "ml")
@@ -94,38 +176,19 @@ def generate_short_cover(
     if not lines:
         lines = ["CURIONILA"]
 
-    font = _fit_lines(d, lines, w - 120, language=language, preset=preset, start_sz=160 if not is_indic else 118)
-    lh = font.size * 1.15
-    y0 = top + (bot - top - lh * len(lines)) / 2
-
-    for i, line in enumerate(lines):
-        col = accent if i == len(lines) - 1 else "#FFFFFF"
-        d.text(
-            (w / 2, y0 + i * lh),
-            line,
-            font=font,
-            fill=col,
-            anchor="ma",
-            stroke_width=max(7, font.size // 14),
-            stroke_fill="#100A1E",
-        )
-
-    if series_badge:
-        bf = load_font(34, language=language, preset=preset, role="caption")
-        bw = int(d.textlength(series_badge, font=bf)) + 44
-        d.rounded_rectangle(((w - bw) // 2, top - 62, (w + bw) // 2, top - 14), radius=14, fill="#120C22")
-        d.text((w / 2, top - 38), series_badge, font=bf, fill=accent, anchor="mm")
+    _draw_top_sky_title(img, lines, language=language, preset=preset, accent=accent, series_badge=series_badge, soft_scrim=True)
+    img_rgb = img.convert("RGB")
 
     pub = job_dir / "publishing"
     pub.mkdir(parents=True, exist_ok=True)
     out = pub / f"cover-{lang_short}.png"
-    img.save(out)
+    img_rgb.save(out)
 
     # Grid crop preview sheet (9:16 + IG 4:5 + YT small)
-    grid = img.crop((0, (h - 1350) // 2, w, (h + 1350) // 2)).resize((360, 450))
-    small = img.resize((180, 320))
+    grid = img_rgb.crop((0, (h - 1350) // 2, w, (h + 1350) // 2)).resize((360, 450))
+    small = img_rgb.resize((180, 320))
     sheet = Image.new("RGB", (940, 640), "#1E1E24")
-    sheet.paste(img.resize((360, 640)), (0, 0))
+    sheet.paste(img_rgb.resize((360, 640)), (0, 0))
     sheet.paste(grid, (380, 95))
     sheet.paste(small, (760, 160))
     sheet.save(pub / "thumb-check.jpg", quality=88)
@@ -136,13 +199,20 @@ def generate_short_cover(
     return out
 
 
-def bake_hook_intro(src_video: Path, cover_path: Path, dst_video: Path, secs: float = 0.7) -> Path:
-    """Overlays bright 0.7s hook cover onto frame 0 without altering duration or audio sync."""
+def bake_hook_intro(
+    src_video: Path,
+    cover_path: Path,
+    dst_video: Path,
+    secs: float = 0.95,
+    fade_out_s: float = 0.25,
+) -> Path:
+    """Overlays transparent top-sky hook title with smooth fade-out onto live frame 0 without jumping."""
     if src_video.resolve() == dst_video.resolve():
         raise ValueError("dst_video must not overwrite src_video in-place")
     dur = probe_duration(src_video)
+    fade_start = max(0.05, secs - fade_out_s)
     flt = (
-        f"[1:v]scale=1080:1920,format=rgba[c];"
+        f"[1:v]scale=1080:1920,format=rgba,fade=t=out:st={fade_start:.2f}:d={fade_out_s:.2f}:alpha=1[c];"
         f"[0:v][c]overlay=0:0:enable='between(t,0,{secs:.2f})'[v]"
     )
     subprocess.run(
@@ -153,6 +223,8 @@ def bake_hook_intro(src_video: Path, cover_path: Path, dst_video: Path, secs: fl
             "error",
             "-i",
             str(src_video),
+            "-framerate",
+            "30",
             "-loop",
             "1",
             "-t",

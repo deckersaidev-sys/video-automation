@@ -10,6 +10,42 @@ from PIL import Image, ImageDraw
 from .fonts import load_font
 
 
+CAPTION_STOPWORDS: frozenset[str] = frozenset(
+    {
+        # English function / filler words (never accent-highlighted)
+        "the", "a", "an", "and", "or", "but", "for", "nor", "so", "yet",
+        "of", "in", "on", "at", "to", "by", "with", "from", "into", "onto",
+        "is", "are", "was", "were", "be", "been", "being", "am",
+        "it", "its", "you", "your", "yours", "this", "that", "these", "those",
+        "more", "most", "when", "then", "than", "out", "right", "own",
+        "make", "makes", "made", "all", "can", "cant", "do", "did", "does",
+        "just", "very", "here", "there", "now", "who", "what", "why", "how",
+        "not", "no", "yes", "up", "down", "over", "under", "about", "even",
+        "still", "only", "also", "too", "as", "if", "we", "us", "our",
+        "they", "them", "their", "my", "his", "her", "he", "she",
+        "will", "would", "should", "could", "have", "has", "had",
+        "some", "any", "each", "every", "much", "many",
+        # Spanish function / filler words
+        "el", "la", "los", "las", "un", "una", "unos", "unas",
+        "y", "e", "o", "u", "pero", "sino", "para", "por", "de", "del",
+        "en", "con", "sin", "sobre", "entre", "que", "quien", "como",
+        "cuando", "donde", "cual", "es", "son", "era", "fue", "ser",
+        "tu", "tus", "su", "sus", "mi", "mis", "nos", "te", "se", "lo",
+        "le", "les", "me", "si", "ya", "mas", "muy", "hay",
+        "esto", "esta", "ese", "esa", "aqui", "ahora",
+        # Portuguese function / filler words
+        "os", "as", "um", "uma", "ou", "mas", "do", "da", "dos", "das",
+        "em", "ao", "aos", "com", "sem", "quem", "qual", "seu", "sua",
+        "seus", "suas", "meu", "minha", "lhe", "sim", "nao", "mais",
+        "muito", "isso", "isto",
+        # Common Hindi & Malayalam particles / postpositions
+        "के", "का", "की", "को", "में", "से", "पर", "और", "है", "हैं", "था", "थी", "थे",
+        "यह", "वह", "एक", "भी", "तो", "ही", "कि", "नहीं",
+        "ആണ്", "ഒരു", "ഇത്", "അത്", "ഈ", "ആ", "അല്ല",
+    }
+)
+
+
 @dataclass
 class WordTiming:
     text: str
@@ -86,11 +122,11 @@ def build_caption_phrases(
     scene_text: str,
     offset_s: float,
     keywords: set[str] | None = None,
-    max_words: int = 3,
-    max_chars: int = 20,
+    max_words: int = 4,
+    max_chars: int = 22,
 ) -> list[CaptionPhrase]:
     """Builds 2-4 word active-word kinetic caption phrases preserving punctuation."""
-    kw = {k.lower() for k in (keywords or set())}
+    kw = {k.lower() for k in (keywords or set())} - CAPTION_STOPWORDS
     if not boundaries:
         return []
 
@@ -120,7 +156,14 @@ def build_caption_phrases(
             nxt_st = offset_s + boundaries[n + 1]["offset"] / 1e7
             w_en = min(max(w_en, nxt_st), nxt_st)
         clean_low = re.sub(r"[^\w]", "", frag.lower(), flags=re.UNICODE)
-        word_items.append(WordTiming(text=frag, start_s=w_st, end_s=w_en, is_keyword=clean_low in kw))
+        word_items.append(
+            WordTiming(
+                text=frag,
+                start_s=w_st,
+                end_s=w_en,
+                is_keyword=(clean_low in kw) and (clean_low not in CAPTION_STOPWORDS),
+            )
+        )
 
     phrases: list[CaptionPhrase] = []
     buf: list[WordTiming] = []
@@ -164,6 +207,7 @@ class CaptionRenderer:
         preset: str = "cinematic_serif_sans",
         script: str | None = None,
         accent_rgb: tuple[int, int, int] = (255, 206, 84),
+        center_y_pct: float | None = None,
     ):
         self.w = width
         self.h = height
@@ -172,11 +216,12 @@ class CaptionRenderer:
         self.script = script
         self.accent_rgb = accent_rgb
         self.is_vertical = height > width
-        self.base_size = 72 if self.is_vertical else 58
-        self.safe_max_w = int(width * (0.76 if self.is_vertical else 0.72))
-        self.center_y = int(height * (0.67 if self.is_vertical else 0.85))
-        self._font_cache: dict[int, object] = {}
-        self._phrase_cache: dict[tuple[str, int, bool], Image.Image] = {}
+        self.base_size = 64 if self.is_vertical else 56
+        self.safe_max_w = int(width * (0.78 if self.is_vertical else 0.72))
+        y_pct = center_y_pct if center_y_pct is not None else (0.722 if self.is_vertical else 0.85)
+        self.center_y = int(height * y_pct)
+        self._font_cache: dict[tuple[int, str], object] = {}
+        self._phrase_cache: dict[tuple, Image.Image] = {}
 
     def _font(self, size: int, role: str = "caption"):
         if (size, role) not in self._font_cache:
@@ -194,8 +239,9 @@ class CaptionRenderer:
         if active_idx == -1 and phrase.words and t_s >= phrase.words[-1].start_s:
             active_idx = len(phrase.words) - 1
 
-        # Cache per (phrase text, active word index) for fast rendering
-        cache_key = (phrase.full_phrase, active_idx, self.is_vertical)
+        # Cache per (phrase text, active word index, keyword mask, vertical)
+        kw_mask = tuple(w.is_keyword for w in phrase.words)
+        cache_key = (phrase.full_phrase, active_idx, kw_mask, self.is_vertical)
         if cache_key in self._phrase_cache:
             return self._phrase_cache[cache_key]
 
@@ -206,35 +252,42 @@ class CaptionRenderer:
         size = self.base_size
         font = self._font(size)
         dummy = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
-        while dummy.textlength(text_display, font=font) > self.safe_max_w and size > 36:
+        while dummy.textlength(text_display, font=font) > self.safe_max_w and size > 34:
             size -= 4
             font = self._font(size)
 
         space_w = dummy.textlength(" ", font=font)
         word_widths = [dummy.textlength(wd, font=font) for wd in words_display]
         total_w = sum(word_widths) + space_w * max(0, len(words_display) - 1)
-        pad_x, pad_y = 32, 22
+        pad_x, pad_y = (28, 16) if self.is_vertical else (32, 20)
         box_w = int(total_w + pad_x * 2)
-        box_h = int(size * 1.48 + pad_y * 2)
+        box_h = int(size * 1.40 + pad_y * 2)
 
         panel = Image.new("RGBA", (box_w, box_h), (0, 0, 0, 0))
         d = ImageDraw.Draw(panel)
-        d.rounded_rectangle((0, 0, box_w - 1, box_h - 1), radius=24, fill=(10, 14, 22, 198))
+        d.rounded_rectangle((0, 0, box_w - 1, box_h - 1), radius=20, fill=(10, 14, 22, 205))
 
         cur_x = float(pad_x)
         text_y = float(pad_y + size * 0.12)
         for i, wd in enumerate(words_display):
             wt = phrase.words[i]
             is_active = i == active_idx
-            fill = self.accent_rgb if (is_active or wt.is_keyword) else (255, 252, 246)
-            stroke_w = 5 if is_active else 4
+            if wt.is_keyword:
+                fill = self.accent_rgb
+                stroke_w = 6 if is_active else 5
+            elif is_active:
+                fill = (255, 255, 255)
+                stroke_w = 5
+            else:
+                fill = (224, 230, 240)
+                stroke_w = 4
             d.text(
                 (cur_x, text_y),
                 wd,
                 font=font,
                 fill=fill + (255,),
                 stroke_width=stroke_w,
-                stroke_fill=(8, 10, 16, 240),
+                stroke_fill=(8, 10, 16, 245),
             )
             cur_x += word_widths[i] + space_w
 
@@ -264,7 +317,7 @@ class CaptionRenderer:
         x = (self.w - panel.width) // 2
         y = self.center_y - panel.height // 2
         if self.is_vertical:
-            y = max(210, min(1450 - panel.height, y))
+            y = max(210, min(1455 - panel.height, y))
         else:
             y = max(80, min(self.h - 60 - panel.height, y))
         return self._composite_slice(frame_rgb, panel, x, y)

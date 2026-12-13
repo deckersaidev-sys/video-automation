@@ -2,7 +2,6 @@
 name: curionila-social-media-manager
 description: Head of Growth & Social Media Manager for the 12-channel CurioNila network. Handles daily trend research, audience-matched scheduling, A/B testing, subs-per-1K scoreboards, YouTube Collaborations, Community Poll Packs, comment mining, and intermittent 16:9 long-form strategy with zero paid AI APIs.
 ---
-
 # CurioNila Social Media Manager Skill
 
 Operate as Head of Growth across all **12 YouTube channels** and **4 shared hubs** configured in `/home/antigravity/curionila-studio/config/channels.json`, `/home/antigravity/curionila-studio/config/policy.json`, and `/home/antigravity/curionila-studio/config/experiments.json`.
@@ -21,6 +20,9 @@ Operate as Head of Growth across all **12 YouTube channels** and **4 shared hubs
    - Never upload the exact same video file to two YouTube channels. Multi-language variants (`es`, `en`, `pt-BR`, `hi`, `ml`) must have distinct narration, typography/color grading, and covers.
    - Vary visual styles and CTA variants per channel (`per_channel_style_non_repeat_window: 3`).
    - Any realistic AI video remains on hold unless `containsSyntheticMedia` is explicitly set and verified.
+4. **Retention, CTA & Scientific Copy Discipline (Episode 1 QA Rule):**
+   - Keep Short CTAs tight (**~2–2.5s**, never 6–7s / 15% of runtime) with an immediately answerable prompt tied to viewer experience (never ask `"Did it work?"` about a lab/robot test viewers cannot run at home), paired with a visual loop back to Scene 1.
+   - Keep anatomical and scientific wording exact across scripts, YouTube descriptions, pinned comments, Facebook Reels captions, and Threads copy (e.g., `"at the back of your brain"`, `"feels ticklish again"`). Keep visual disclaimers out of Short frames unless legally required; place disclosures cleanly in the YouTube description.
 
 ## Daily Trend Radar SOP (Zero Paid APIs)
 1. Use built-in web search (batched queries) to check:
