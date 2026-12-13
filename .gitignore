@@ -1,0 +1,14 @@
+node_modules/
+server/dist/
+server/data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+__pycache__/
+.pytest_cache/
+*.pyc
+.env
+outputs/
+*.mp4
+*.wav
+*.mp3

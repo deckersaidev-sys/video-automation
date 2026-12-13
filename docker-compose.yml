@@ -1,0 +1,13 @@
+services:
+  curionila-studio:
+    build: .
+    container_name: curionila-studio
+    restart: unless-stopped
+    ports:
+      - "${PORT:-4007}:4007"
+    env_file:
+      - .env
+    volumes:
+      - ./server/data:/app/server/data
+      - ./config:/app/config
+      - ./outputs:/app/outputs

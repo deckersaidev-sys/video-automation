@@ -1,0 +1,93 @@
+{
+  "schema_version": 2,
+  "updated_at": "2026-12-12T00:00:00Z",
+  "auto_assign": true,
+  "why": "Focus growth on CurioNila (main) + CurioNila Pets; run A/B tests on timing and content, keep what wins, drop what loses.",
+  "rules": {
+    "one_change_per_post": "Each post belongs to at most one CONTENT experiment per channel; timing arms derive from publish slot.",
+    "metric": "Primary = YouTube views at >=48h (median per arm); secondary = subs_per_1k_views, comments, stayed-to-watch.",
+    "decide": ">= 6 posts per arm AND median gap >= 1.5x -> adopt winner; no winner after 10 per arm -> keep control."
+  },
+  "active": [
+    {
+      "id": "MAIN-T1",
+      "channel_slug": "curionila-main",
+      "kind": "timing",
+      "variable": "evening LatAm slot",
+      "arms": {
+        "A": "18:30",
+        "B": "00:30"
+      },
+      "assign": "Even day-of-month -> A 18:30Z, odd -> B 00:30Z. 14:30Z stays as daily control.",
+      "started": "2026-12-11"
+    },
+    {
+      "id": "MAIN-C1",
+      "channel_slug": "curionila-main",
+      "kind": "content",
+      "variable": "length",
+      "arms": {
+        "A": "55-75 s",
+        "B": "25-35 s, one fact, payoff by 20 s, loop ending"
+      },
+      "assign": "Alternate per approved main video: B, then A.",
+      "started": "2026-12-11"
+    },
+    {
+      "id": "MAIN-S1",
+      "channel_slug": "curionila-main",
+      "kind": "content",
+      "variable": "visual style",
+      "arms": {
+        "A": "flat/papercut illustration (25-35s control)",
+        "B": "cinematic-painterly: 2.5D parallax, camera drift, rays, particles, kinetic captions, callout"
+      },
+      "assign": "Every 3rd approved main video is arm B (does not advance MAIN-C1 alternation).",
+      "started": "2026-12-10"
+    },
+    {
+      "id": "PETS-T1",
+      "channel_slug": "curionila-pets",
+      "kind": "timing",
+      "variable": "slot",
+      "arms": {
+        "A": "15:30",
+        "B": "21:30",
+        "C": "00:30"
+      },
+      "assign": "Rotate between 15:30Z lead slot and 21:30Z; arm C 00:30Z rotates every 3rd slot once >=6 B posts exist.",
+      "started": "2026-12-11"
+    },
+    {
+      "id": "PETS-H1",
+      "channel_slug": "curionila-pets",
+      "kind": "content",
+      "variable": "opening hook (stayed-to-watch 25% bottleneck)",
+      "arms": {
+        "A": "behaviour + question title card",
+        "B": "0.0 s full-frame pet behaviour + 3-5 word banner, no title card, answer by 2s, 20-30s total"
+      },
+      "assign": "Alternate per approved Pets video.",
+      "started": "2026-12-11"
+    }
+  ],
+  "backlog": [
+    { "id": "MAIN-H2", "description": "First frame: weird claim text vs pure visual oddity with no text for 1s" },
+    { "id": "MAIN-D1", "description": "Day-of-week: Fri/Sat double post vs Tue double post" },
+    { "id": "PETS-L1", "description": "Spanish vs English at the same slot (3:1 today)" },
+    { "id": "PETS-E1", "description": "End question type: yes/no vs choice" },
+    { "id": "MAIN-E2", "description": "Series end-card vs none on subs gained per 1k views (renamed from duplicate MAIN-S1)" }
+  ],
+  "decisions": [
+    {
+      "date": "2026-12-10",
+      "what": "Pets title = owner question '¿Por qué tu gato/perro hace X?'",
+      "evidence": "804 vs 230 avg (5 v 5, 3.5x)"
+    },
+    {
+      "date": "2026-12-10",
+      "what": "No YouTube posts in dead hours (06:00-12:59Z Americas)",
+      "evidence": "09:30/10:30 posts 57-219 vs ~1000 later"
+    }
+  ]
+}

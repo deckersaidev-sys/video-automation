@@ -1,0 +1,129 @@
+{
+  "schema_version": 2,
+  "updated_at": "2026-12-12T00:00:00Z",
+  "title_rules": {
+    "max_length": 100,
+    "forbidden_regex": "\\s\\|\\s|#\\d+",
+    "series_tag_location": "cover_and_description_only",
+    "pets_must_be_question": true,
+    "preferred_question_channels": ["curionila-main", "curionila-pets", "voxelwhy"]
+  },
+  "scheduling": {
+    "normal_lead_time_hours": 2,
+    "breaking_trend_lead_time_hours": 0.5,
+    "short_long_min_gap_hours": 4,
+    "mirror_stagger_minutes": [15, 45],
+    "topic_dedupe_window_days": 14,
+    "topic_similarity_threshold": 0.5,
+    "overdue_catchup_threshold_minutes": 90,
+    "tiktok_daily_cap": 1
+  },
+  "approval_ramp": {
+    "default_mode": "ramp",
+    "default_human_verify_first_n": 3,
+    "realistic_ai_hold": true,
+    "require_qa_pass": true,
+    "require_slot_guard_pass": true,
+    "require_live_url_for_published": true
+  },
+  "caption_rules": {
+    "facebook_strip_urls": true,
+    "facebook_forbidden_internal_terms": [
+      "maths_check.py",
+      "Flow generation",
+      "rejected and is not used",
+      "codex-result.json",
+      "publish-ready",
+      "qa-report",
+      "review_sheets"
+    ],
+    "youtube_include_sources": true,
+    "youtube_include_chapters_for_longform": true,
+    "youtube_include_disclosure": true
+  },
+  "qa_thresholds": {
+    "frame0_min_mean_luma": 28.0,
+    "lufs_min": -16.5,
+    "lufs_max": -12.5,
+    "max_true_peak_db": -0.5,
+    "min_pauses": 3,
+    "required_sample_rate": 48000
+  },
+  "youtube_2026_rules": {
+    "per_channel_style_non_repeat_window": 3,
+    "forbid_identical_file_across_channels": true,
+    "shorts_monetization_threshold_2027": "10M Shorts views in 90 days from 1 Feb 2027",
+    "longform_priority": "Maintain intermittent 16:9 uploads across growth channels + primary docs channels",
+    "minimum_90d_activity": "At least 5 Shorts or 2 long videos every 90 days per channel",
+    "synthetic_media_flag_required": true
+  },
+  "subscribe_cta": {
+    "order": "payoff -> debate question -> subscribe line",
+    "max_duration_s": 3.0,
+    "never_repeat_consecutive": true,
+    "variants": {
+      "es": [
+        "Si te sorprendió, sígueme: mañana traigo otra curiosidad.",
+        "¿Te gustó? Sígueme, porfa. Mañana hay otra rareza.",
+        "Si aprendiste algo, sígueme. Si no, sígueme igual: mañana sí.",
+        "Sígueme, por favor: la curiosidad de mañana ya viene en camino.",
+        "Un toque en seguir y mañana te cuento otra. ¡Gracias!",
+        "Sígueme y te prometo cero aburrimiento mañana."
+      ],
+      "en": [
+        "If that surprised you, follow: another fact tomorrow.",
+        "Liked it? Follow, please. Another oddity tomorrow.",
+        "Learned something? Follow. Didn't? Follow anyway: tomorrow's better.",
+        "One tap on follow and I'll bring another one tomorrow. Thanks!"
+      ],
+      "pt-BR": [
+        "Se te surpreendeu, me segue: amanhã tem outra curiosidade.",
+        "Gostou? Me segue, por favor. Amanhã tem mais.",
+        "Aprendeu algo? Me segue. Não? Me segue mesmo assim: amanhã vai."
+      ],
+      "hi": [
+        "अगर यह मज़ेदार लगा, तो फ़ॉलो करें — कल एक और अनोखा तथ्य आएगा।",
+        "पसंद आया? सब्सक्राइब कर लें, कल एक और नई बात जानेंगे।"
+      ],
+      "ml": [
+        "ഇത് ഇഷ്ടമായെങ്കിൽ ഫോളോ ചെയ്യൂ, നാളെ മറ്റൊരു കൗതുകവുമായി വരാം.",
+        "പുതിയൊരു അറിവിനായി ഇപ്പോൾ തന്നെ സബ്സ്ക്രൈബ് ചെയ്യൂ, നന്ദി!"
+      ]
+    }
+  },
+  "collaborations": {
+    "trigger_rule": "24h views exceed channel rolling median",
+    "max_collaborators": 2,
+    "direction": "Smaller family channel added as collaborator on bigger channel's breakout video",
+    "legal_pairings": {
+      "curionila-main": {
+        "animals": ["curionila-pets"],
+        "science_math": ["curionila-3d"]
+      },
+      "curionila-pets": {
+        "all": ["curionila-main"]
+      },
+      "curionila-3d": {
+        "science_math": ["curionila-main"]
+      },
+      "sticklogic-3d": {
+        "en_3d": ["voxelwhy", "briefframe-docs"]
+      },
+      "voxelwhy": {
+        "en_3d": ["sticklogic-3d", "deepmesh-stories"]
+      }
+    }
+  },
+  "trend_safety_filters": {
+    "never_cover": [
+      "tragedies",
+      "disasters with victims",
+      "partisan politics",
+      "medical/health scares",
+      "celebrity gossip",
+      "unverified viral claims",
+      "copied creator clips or logos"
+    ],
+    "require_min_primary_sources": 2
+  }
+}

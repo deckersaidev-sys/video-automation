@@ -1,0 +1,208 @@
+from __future__ import annotations
+
+import json
+import subprocess
+import tempfile
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageFilter
+
+from .audio_engine import probe_duration
+from .fonts import load_font
+
+
+def _extract_frame(video_path: Path, t_s: float, size: tuple[int, int]) -> Image.Image:
+    with tempfile.NamedTemporaryFile(suffix=".png") as tf:
+        subprocess.run(
+            ["ffmpeg", "-y", "-v", "error", "-ss", f"{t_s:.3f}", "-i", str(video_path), "-frames:v", "1", tf.name],
+            check=True,
+        )
+        return Image.open(tf.name).convert("RGB").resize(size, Image.LANCZOS)
+
+
+def _fit_lines(draw: ImageDraw.ImageDraw, lines: list[str], max_w: int, language: str, preset: str, start_sz: int):
+    sz = start_sz
+    while sz > 44:
+        f = load_font(sz, language=language, preset=preset, role="heading")
+        if all(draw.textlength(l, font=f) <= max_w for l in lines):
+            return f
+        sz -= 6
+    return load_font(sz, language=language, preset=preset, role="heading")
+
+
+def generate_short_cover(
+    job_dir: Path,
+    video_path: Path,
+    hook_lines: str,
+    language: str = "es",
+    preset: str = "cinematic_serif_sans",
+    t_s: float = 1.5,
+    accent: str = "#FFD23F",
+    series_badge: str = "",
+) -> Path:
+    """Unified 9:16 Shorts cover generator supporting Latin, Hindi Devanagari, and Malayalam via HarfBuzz/raqm."""
+    w, h = 1080, 1920
+    img = _extract_frame(video_path, t_s, (w, h))
+
+    top, bot = 310, 880
+    band = img.crop((0, top, w, bot)).filter(ImageFilter.GaussianBlur(18))
+    band = Image.blend(band, Image.new("RGB", band.size, (18, 12, 32)), 0.64)
+    img.paste(band, (0, top))
+
+    d = ImageDraw.Draw(img)
+    d.rectangle((0, top, w, top + 12), fill=accent)
+    d.rectangle((0, bot - 12, w, bot), fill=accent)
+
+    lang_short = language.split("-")[0].lower()
+    is_indic = lang_short in ("hi", "ml")
+    lines = [l.strip() if is_indic else l.strip().upper() for l in hook_lines.split("|") if l.strip()]
+    if not lines:
+        lines = ["CURIONILA"]
+
+    font = _fit_lines(d, lines, w - 120, language=language, preset=preset, start_sz=160 if not is_indic else 118)
+    lh = font.size * 1.15
+    y0 = top + (bot - top - lh * len(lines)) / 2
+
+    for i, line in enumerate(lines):
+        col = accent if i == len(lines) - 1 else "#FFFFFF"
+        d.text(
+            (w / 2, y0 + i * lh),
+            line,
+            font=font,
+            fill=col,
+            anchor="ma",
+            stroke_width=max(7, font.size // 14),
+            stroke_fill="#100A1E",
+        )
+
+    if series_badge:
+        bf = load_font(34, language=language, preset=preset, role="caption")
+        bw = int(d.textlength(series_badge, font=bf)) + 44
+        d.rounded_rectangle(((w - bw) // 2, top - 62, (w + bw) // 2, top - 14), radius=14, fill="#120C22")
+        d.text((w / 2, top - 38), series_badge, font=bf, fill=accent, anchor="mm")
+
+    pub = job_dir / "publishing"
+    pub.mkdir(parents=True, exist_ok=True)
+    out = pub / f"cover-{lang_short}.png"
+    img.save(out)
+
+    # Grid crop preview sheet (9:16 + IG 4:5 + YT small)
+    grid = img.crop((0, (h - 1350) // 2, w, (h + 1350) // 2)).resize((360, 450))
+    small = img.resize((180, 320))
+    sheet = Image.new("RGB", (940, 640), "#1E1E24")
+    sheet.paste(img.resize((360, 640)), (0, 0))
+    sheet.paste(grid, (380, 95))
+    sheet.paste(small, (760, 160))
+    sheet.save(pub / "thumb-check.jpg", quality=88)
+    (pub / "thumb.json").write_text(
+        json.dumps({"hook": lines, "series_badge": series_badge, "frame_seconds": t_s, "file": out.name}, ensure_ascii=False, indent=2),
+        "utf-8",
+    )
+    return out
+
+
+def bake_hook_intro(src_video: Path, cover_path: Path, dst_video: Path, secs: float = 0.7) -> Path:
+    """Overlays bright 0.7s hook cover onto frame 0 without altering duration or audio sync."""
+    if src_video.resolve() == dst_video.resolve():
+        raise ValueError("dst_video must not overwrite src_video in-place")
+    dur = probe_duration(src_video)
+    flt = (
+        f"[1:v]scale=1080:1920,format=rgba[c];"
+        f"[0:v][c]overlay=0:0:enable='between(t,0,{secs:.2f})'[v]"
+    )
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-v",
+            "error",
+            "-i",
+            str(src_video),
+            "-loop",
+            "1",
+            "-t",
+            f"{secs:.2f}",
+            "-i",
+            str(cover_path),
+            "-filter_complex",
+            flt,
+            "-map",
+            "[v]",
+            "-map",
+            "0:a?",
+            "-c:v",
+            "libx264",
+            "-crf",
+            "18",
+            "-preset",
+            "medium",
+            "-c:a",
+            "copy",
+            "-movflags",
+            "+faststart",
+            str(dst_video),
+        ],
+        check=True,
+    )
+    dur2 = probe_duration(dst_video)
+    if abs(dur2 - dur) > 0.15:
+        raise RuntimeError(f"Duration shifted during hook bake: {dur:.2f} -> {dur2:.2f}")
+    return dst_video
+
+
+def generate_longform_ab_thumbnails(
+    job_dir: Path,
+    video_path: Path,
+    headline_a: str,
+    headline_b: str,
+    language: str = "en",
+    preset: str = "editorial_clean",
+    t_a: float = 2.5,
+    t_b: float = 12.0,
+    accent: str = "#FFD23F",
+) -> dict[str, Path]:
+    """Generates two distinct 1280x720 16:9 YouTube thumbnails ready for Test & Compare."""
+    w, h = 1280, 720
+    pub = job_dir / "publishing"
+    pub.mkdir(parents=True, exist_ok=True)
+
+    # Variant A: dark editorial split panel on left + bright frame on right
+    img_a = _extract_frame(video_path, t_a, (w, h))
+    overlay_a = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    da = ImageDraw.Draw(overlay_a)
+    da.rectangle((0, 0, 620, h), fill=(14, 18, 28, 224))
+    da.rectangle((614, 0, 622, h), fill=accent)
+    lines_a = [l.strip().upper() for l in headline_a.split("|") if l.strip()][:3]
+    fa = _fit_lines(da, lines_a, 540, language=language, preset=preset, start_sz=96)
+    lh_a = fa.size * 1.15
+    ya = (h - lh_a * len(lines_a)) / 2
+    for i, ln in enumerate(lines_a):
+        da.text((52, ya + i * lh_a), ln, font=fa, fill=accent if i == len(lines_a) - 1 else "#FFFFFF")
+    out_a = pub / "thumb-A.png"
+    Image.alpha_composite(img_a.convert("RGBA"), overlay_a).convert("RGB").save(out_a)
+
+    # Variant B: full-bleed drama + bottom high-contrast bar + top curiosity tag
+    img_b = _extract_frame(video_path, t_b, (w, h))
+    overlay_b = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    db = ImageDraw.Draw(overlay_b)
+    db.rectangle((0, h - 220, w, h), fill=(12, 14, 20, 232))
+    db.rectangle((0, h - 226, w, h - 220), fill=accent)
+    lines_b = [l.strip().upper() for l in headline_b.split("|") if l.strip()][:2]
+    fb = _fit_lines(db, lines_b, w - 120, language=language, preset=preset, start_sz=86)
+    lh_b = fb.size * 1.12
+    yb = h - 205 + (205 - lh_b * len(lines_b)) / 2
+    for i, ln in enumerate(lines_b):
+        db.text((w // 2, yb + i * lh_b), ln, font=fb, fill="#FFFFFF" if i == 0 else accent, anchor="ma")
+    out_b = pub / "thumb-B.png"
+    Image.alpha_composite(img_b.convert("RGBA"), overlay_b).convert("RGB").save(out_b)
+
+    # Mobile-legibility comparison sheet
+    sheet = Image.new("RGB", (1320, 560), "#1C1E24")
+    sheet.paste(Image.open(out_a).resize((640, 360)), (10, 10))
+    sheet.paste(Image.open(out_b).resize((640, 360)), (670, 10))
+    sheet.paste(Image.open(out_a).resize((260, 146)), (190, 392))
+    sheet.paste(Image.open(out_b).resize((260, 146)), (850, 392))
+    check = pub / "thumb-ab-check.jpg"
+    sheet.save(check, quality=88)
+
+    return {"thumb_a": out_a, "thumb_b": out_b, "check_sheet": check}

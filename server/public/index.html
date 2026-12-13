@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CurioNila Studio — Remote Video & Social Operations</title>
+  <meta name="description" content="Remote production QA, 12-channel scheduling, A/B growth telemetry, community poll packs, and publishing control center for CurioNila." />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">CN</span>
+        <div>
+          <h1 class="brand-title">CurioNila Studio</h1>
+          <p class="brand-sub">Remote Video QA, Direct Publisher &amp; Growth Control</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <span id="dry-run-badge" class="status-tag">Checking mode...</span>
+        <button id="worker-tick-btn" class="btn btn-secondary" type="button">Run Worker Tick</button>
+        <button id="global-pause-btn" class="btn btn-warning" type="button">Pause All Publishing</button>
+      </div>
+    </div>
+
+    <nav class="nav-tabs" aria-label="Studio sections">
+      <button class="nav-tab active" data-tab="review" id="tab-review" type="button">Review &amp; Approve <span id="badge-review" class="tab-count">0</span></button>
+      <button class="nav-tab" data-tab="calendar" id="tab-calendar" type="button">12-Channel Schedule</button>
+      <button class="nav-tab" data-tab="growth" id="tab-growth" type="button">Growth, A/B &amp; Collabs</button>
+      <button class="nav-tab" data-tab="polls" id="tab-polls" type="button">Polls &amp; TikTok Drawer</button>
+      <button class="nav-tab" data-tab="comments" id="tab-comments" type="button">Comment Inbox</button>
+      <button class="nav-tab" data-tab="channels" id="tab-channels" type="button">Channels &amp; OAuth</button>
+    </nav>
+  </header>
+
+  <main class="container">
+    <section class="summary-strip" aria-label="System metrics">
+      <div class="stat-cell">
+        <span class="stat-label">Pending Verify</span>
+        <strong id="stat-pending" class="stat-value">0</strong>
+      </div>
+      <div class="stat-cell">
+        <span class="stat-label">Scheduled Queue</span>
+        <strong id="stat-queued" class="stat-value">0</strong>
+      </div>
+      <div class="stat-cell">
+        <span class="stat-label">Published Verified</span>
+        <strong id="stat-published" class="stat-value">0</strong>
+      </div>
+      <div class="stat-cell">
+        <span class="stat-label">Active Channels</span>
+        <strong id="stat-channels" class="stat-value">12</strong>
+      </div>
+      <div class="stat-cell">
+        <span class="stat-label">OAuth Alerts</span>
+        <strong id="stat-oauth" class="stat-value">0</strong>
+      </div>
+    </section>
+
+    <!-- Tab 1: Review & Approval -->
+    <section id="panel-review" class="tab-panel active">
+      <div class="panel-header">
+        <div>
+          <h2>Review &amp; Approval Queue</h2>
+          <p class="panel-desc">First few verified uploads per channel require human sign-off; once unlocked, QA-passed jobs auto-schedule cleanly.</p>
+        </div>
+        <select id="filter-job-status" class="select-input" aria-label="Filter jobs by status">
+          <option value="">All Jobs</option>
+          <option value="pending_review">Pending Verify</option>
+          <option value="auto_scheduled">Auto-Scheduled</option>
+          <option value="scheduled">Manually Approved</option>
+          <option value="published">Published</option>
+          <option value="rejected">Rejected</option>
+        </select>
+      </div>
+      <div id="jobs-list" class="stack-list"></div>
+    </section>
+
+    <!-- Tab 2: 12-Channel Schedule -->
+    <section id="panel-calendar" class="tab-panel">
+      <div class="panel-header">
+        <div>
+          <h2>12-Channel Schedule &amp; Slot Guard</h2>
+          <p class="panel-desc">Audience-matched slots with anti-burst protection, 14-day topic dedupe, and staggered mirror sequencing.</p>
+        </div>
+      </div>
+
+      <article class="card slot-tester">
+        <h3>Slot Guard Validator</h3>
+        <div class="form-row">
+          <label>Channel
+            <select id="sg-channel" class="select-input"></select>
+          </label>
+          <label>Format
+            <select id="sg-format" class="select-input">
+              <option value="short">9:16 Short</option>
+              <option value="long">16:9 Long-Form</option>
+            </select>
+          </label>
+          <label>Language
+            <input id="sg-lang" class="text-input" value="es" />
+          </label>
+          <label>Publish Time (UTC)
+            <input id="sg-at" type="datetime-local" class="text-input" />
+          </label>
+        </div>
+        <div class="form-row">
+          <label class="grow">Proposed Title
+            <input id="sg-title" class="text-input" placeholder="e.g. ¿Por qué tu gato te amasa antes de dormir?" />
+          </label>
+          <div class="btn-group">
+            <button id="sg-find-btn" class="btn btn-secondary" type="button">Find Next Legal Slot</button>
+            <button id="sg-check-btn" class="btn btn-primary" type="button">Validate Slot</button>
+          </div>
+        </div>
+        <div id="sg-result" class="notice-box" hidden></div>
+      </article>
+
+      <div id="calendar-list" class="table-wrap"></div>
+    </section>
+
+    <!-- Tab 3: Growth, A/B & Collaborations -->
+    <section id="panel-growth" class="tab-panel">
+      <div class="panel-header">
+        <div>
+          <h2>Growth, A/B Experiments &amp; Collaborations</h2>
+          <p class="panel-desc">Automated arm tagging, 48h median evaluations, subs per 1,000 views scoreboard, and family Collaboration triggers.</p>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <article class="card">
+          <h3>Active A/B Experiments</h3>
+          <div id="experiments-list" class="stack-list"></div>
+        </article>
+
+        <article class="card">
+          <h3>YouTube Collaboration &amp; Long-Form Triggers</h3>
+          <div id="collabs-list" class="stack-list"></div>
+          <hr class="sep" />
+          <h4>Breakout Shorts &rarr; 16:9 Long-Form Candidates</h4>
+          <div id="longform-candidates" class="stack-list"></div>
+        </article>
+      </div>
+
+      <article class="card">
+        <h3>Trend Radar &amp; Series Sprint Queue</h3>
+        <form id="trend-form" class="form-row">
+          <select id="trend-channel" class="select-input" aria-label="Channel for new trend idea"></select>
+          <input id="trend-idea" class="text-input grow" placeholder="Add new trend or video idea..." required />
+          <input id="trend-source" class="text-input" placeholder="Source / trend signal" />
+          <button class="btn btn-primary" type="submit">Add Idea</button>
+        </form>
+        <div id="trends-list" class="table-wrap"></div>
+      </article>
+    </section>
+
+    <!-- Tab 4: Polls & TikTok Drawer -->
+    <section id="panel-polls" class="tab-panel">
+      <div class="two-col">
+        <article class="card">
+          <h3>YouTube Community Poll Packs &amp; Native Threads Polls</h3>
+          <p class="panel-desc">4 square poll images generated per pack + 1-click publish to Meta Threads Polls API.</p>
+          <div id="polls-list" class="stack-list"></div>
+        </article>
+
+        <article class="card">
+          <h3>TikTok Manual Studio Drawer (Max 1 / Day)</h3>
+          <p class="panel-desc">Due to TikTok's unaudited app limits, items are paced 1/day here with 1-click MP4 download &amp; caption copy. Turn AI-generated label ON in TikTok Studio.</p>
+          <div id="tiktok-list" class="stack-list"></div>
+        </article>
+      </div>
+    </section>
+
+    <!-- Tab 5: Comment Inbox -->
+    <section id="panel-comments" class="tab-panel">
+      <div class="panel-header">
+        <div>
+          <h2>Comment Inbox &amp; Topic Mining</h2>
+          <p class="panel-desc">Review viewer questions across channels and promote high-intent topic requests directly into the sprint queue.</p>
+        </div>
+      </div>
+      <div id="comments-list" class="stack-list"></div>
+    </section>
+
+    <!-- Tab 6: Channels & OAuth -->
+    <section id="panel-channels" class="tab-panel">
+      <div class="panel-header">
+        <div>
+          <h2>12 Channels, Verification Ramp &amp; OAuth Health</h2>
+          <p class="panel-desc">Control per-channel Verify-First-N ramps, pause individual channels, and monitor OAuth token lifetimes.</p>
+        </div>
+        <button id="oauth-check-btn" class="btn btn-secondary" type="button">Check &amp; Refresh Tokens</button>
+      </div>
+      <div id="channels-grid" class="channels-grid"></div>
+    </section>
+  </main>
+
+  <!-- Image Inspection Lightbox -->
+  <dialog id="sheet-modal" class="modal">
+    <div class="modal-head">
+      <strong id="modal-title">QA Inspection Sheet</strong>
+      <button id="modal-close" class="btn btn-secondary" type="button">Close</button>
+    </div>
+    <img id="modal-img" alt="QA visual inspection sheet" />
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="/app.js" type="module"></script>
+</body>
+</html>

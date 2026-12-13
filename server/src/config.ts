@@ -1,0 +1,137 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { z } from "zod";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+export function resolveProjectRoot(): string {
+  if (process.env.CURIONILA_ROOT && fs.existsSync(path.join(process.env.CURIONILA_ROOT, "config", "channels.json"))) {
+    return path.resolve(process.env.CURIONILA_ROOT);
+  }
+  const candidates = [
+    path.resolve(__dirname, "../.."),
+    path.resolve(process.cwd(), ".."),
+    process.cwd(),
+    "/home/antigravity/curionila-studio",
+  ];
+  for (const cand of candidates) {
+    if (fs.existsSync(path.join(cand, "config", "channels.json"))) {
+      return cand;
+    }
+  }
+  return path.resolve(__dirname, "../..");
+}
+
+export const PROJECT_ROOT = resolveProjectRoot();
+export const CONFIG_DIR = path.join(PROJECT_ROOT, "config");
+
+export const DestinationSchema = z.object({
+  integration_id: z.string().nullable().optional(),
+  hub: z.string().optional(),
+  handle: z.string().optional(),
+  page_id: z.string().optional(),
+  mode: z.string().default("native_mp4"),
+  verified: z.boolean().default(false),
+});
+
+export const ChannelConfigSchema = z.object({
+  slug: z.string(),
+  status: z.string().default("active"),
+  priority: z.string().default("medium"),
+  brand_name: z.string(),
+  youtube_handle: z.string(),
+  youtube_channel_id: z.string().default(""),
+  legacy_postiz_id: z.string().default(""),
+  audience_region: z.string().default(""),
+  language: z.string(),
+  languages_supported: z.array(z.string()).default([]),
+  font_script: z.string().default("latin"),
+  default_format: z.enum(["short", "long"]).default("short"),
+  aspect_ratio: z.string().default("1080x1920"),
+  target_duration_s: z.array(z.number()).default([25, 60]),
+  longform_target_duration_s: z.array(z.number()).default([240, 480]),
+  short_slots_utc: z.array(z.string()).default([]),
+  language_slots_utc: z.record(z.array(z.string())).default({}),
+  longform_slots_utc: z.array(z.string()).default([]),
+  longform_days_utc: z.array(z.string()).default([]),
+  avoid_utc_hours: z.array(z.number()).default([]),
+  language_avoid_utc_hours: z.record(z.array(z.number())).default({}),
+  min_gap_hours: z.number().default(2),
+  max_per_day: z.number().default(1),
+  phone_verified: z.boolean().default(false),
+  use_hook_intro_cover: z.boolean().default(true),
+  pin_first_comment: z.boolean().default(true),
+  approval_mode: z.enum(["ramp", "manual", "auto"]).default("ramp"),
+  human_verify_first_n: z.number().int().min(0).default(3),
+  allow_photoreal_ai: z.boolean().default(false),
+  default_playlist: z.string().nullable().optional(),
+  companion_short_bridge: z
+    .object({
+      enabled: z.boolean(),
+      delay_hours_after_longform: z.number().default(14),
+      aspect_ratio: z.string().default("1080x1920"),
+      target_duration_s: z.array(z.number()).default([28, 45]),
+    })
+    .optional(),
+  voices: z.record(z.string()).default({}),
+  style_archetype: z.string().default("cinematic-painterly"),
+  typography: z.string().default("cinematic_serif_sans"),
+  color_lut: z.string().default("payoff_gold"),
+  music_mood: z.string().default("curiosity_pulse"),
+  hook_preset: z.string().default("instant_action_punch"),
+  destinations: z.record(DestinationSchema).default({}),
+});
+
+export const ChannelsFileSchema = z.object({
+  schema_version: z.number(),
+  updated_at: z.string(),
+  owner_google_account: z.string(),
+  shared_hubs: z.record(z.any()),
+  channels: z.record(ChannelConfigSchema),
+});
+
+export type ChannelConfig = z.infer<typeof ChannelConfigSchema>;
+export type ChannelsFile = z.infer<typeof ChannelsFileSchema>;
+
+export interface AppConfigs {
+  channelsFile: ChannelsFile;
+  policy: any;
+  experiments: any;
+  playbook: any;
+}
+
+export function loadConfigs(configDir = CONFIG_DIR): AppConfigs {
+  const channelsRaw = JSON.parse(fs.readFileSync(path.join(configDir, "channels.json"), "utf8"));
+  const channelsFile = ChannelsFileSchema.parse(channelsRaw);
+  const policy = JSON.parse(fs.readFileSync(path.join(configDir, "policy.json"), "utf8"));
+  const experiments = JSON.parse(fs.readFileSync(path.join(configDir, "experiments.json"), "utf8"));
+  const playbook = JSON.parse(fs.readFileSync(path.join(configDir, "playbook-sprint.json"), "utf8"));
+  return { channelsFile, policy, experiments, playbook };
+}
+
+export interface EnvConfig {
+  port: number;
+  host: string;
+  dbPath: string;
+  mediaDir: string;
+  dryRun: boolean;
+  studioApiSecret: string;
+  tokenEncryptionKey: string;
+  alertWebhookUrl: string;
+  publicBaseUrl: string;
+}
+
+export function getEnvConfig(): EnvConfig {
+  return {
+    port: Number(process.env.PORT || 4007),
+    host: process.env.HOST || "0.0.0.0",
+    dbPath: process.env.DB_PATH || path.join(PROJECT_ROOT, "server", "data", "curionila.sqlite"),
+    mediaDir: process.env.SERVER_MEDIA_DIR || path.join(PROJECT_ROOT, "server", "data", "media"),
+    dryRun: process.env.DRY_RUN !== "false",
+    studioApiSecret: process.env.STUDIO_API_SECRET || "",
+    tokenEncryptionKey: process.env.TOKEN_ENCRYPTION_KEY || "",
+    alertWebhookUrl: process.env.ALERT_WEBHOOK_URL || "",
+    publicBaseUrl: process.env.PUBLIC_BASE_URL || "http://localhost:4007",
+  };
+}

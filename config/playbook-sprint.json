@@ -1,0 +1,152 @@
+{
+  "source": "outputs/claude-dashboard/viral-inspiration-playbook.md",
+  "started": "2026-12-11",
+  "review_on": "2026-12-21",
+  "rule": "Each channel: next 10 Shorts = one series. Take the first idea with status 'todo', set 'in_progress', then 'approved' with publish_at. Skip duplicates ('skipped_dup').",
+  "structure_30s": "0-3 s hook question on screen; 3-8 s stakes; 8-20 s build in 3 beats; 20-27 s answer; 27-30 s series tag + loop line back to frame 1. Story channels (Casos, DeepMesh, BriefFrame) may run 60-100 s with the same beats.",
+  "naming": "Series name + episode number go on the COVER and in the description/series field. Never put '#N' or ' | ' in the YouTube title. Title stays a short question.",
+  "ending": "End every video on a 1-3 word debate question; comment-engagement posts it as the first comment (Maestro Nilo: unpinned per owner).",
+  "measure": "Log subs gained per 1,000 views per video. After 10 Shorts in a series: keep if >=3/1K, kill if <1/1K. Review 2026-12-21.",
+  "channels": {
+    "curionila-main": {
+      "brand_name": "CurioNila",
+      "series": "Superpoder animal",
+      "lang": "es",
+      "ideas": [
+        {"idea": "¿Cuántas hormigas levantan un coche?", "status": "todo"},
+        {"idea": "La medusa inmortal", "status": "done", "job": "claude-medusa-inmortal"},
+        {"idea": "El pulpo que pierde un brazo", "status": "done", "job": "claude-pulpo-corazones"},
+        {"idea": "Los ojos del camarón mantis", "status": "todo"},
+        {"idea": "¿Cuántas abejas hacen 1 kg de miel?", "status": "todo"}
+      ]
+    },
+    "curionila-pets": {
+      "brand_name": "CurioNila Pets",
+      "series": "Lo que tu perro/gato intenta decirte",
+      "lang": "es",
+      "ideas": [
+        {"idea": "¿Por qué tu gato tira cosas?", "status": "done", "job": "antigravity-studio/jobs/ag-curionilapets-002-gato-tira-cosas"},
+        {"idea": "¿Por qué tu perro gira antes de dormir?", "status": "done", "job": "antigravity-studio/jobs/ag-curionilapets-001-perro-vueltas"},
+        {"idea": "¿Tu perro ve la TV?", "status": "todo"},
+        {"idea": "¿Por qué los gatos amasan?", "status": "todo"},
+        {"idea": "¿Tu perro sueña contigo?", "status": "todo"}
+      ]
+    },
+    "curionila-brasil": {
+      "brand_name": "CurioNila Brasil",
+      "series": "Bicho mais estranho do Brasil",
+      "lang": "pt",
+      "ideas": [
+        {"idea": "Boto-cor-de-rosa", "status": "todo"},
+        {"idea": "Capivara", "status": "todo"},
+        {"idea": "Peixe-boi", "status": "todo"},
+        {"idea": "Sucuri", "status": "todo"},
+        {"idea": "Formiga-bala", "status": "todo"}
+      ]
+    },
+    "curionila-3d": {
+      "brand_name": "CurioNila 3D",
+      "series": "¿Qué pasaría si…?",
+      "lang": "es",
+      "ideas": [
+        {"idea": "¿Qué pasaría si no duermes 11 días?", "status": "todo"},
+        {"idea": "¿Qué pasaría si bebes agua de mar?", "status": "todo"},
+        {"idea": "¿Por qué pican los chiles?", "status": "todo"},
+        {"idea": "¿Y si caes por un agujero que atraviesa la Tierra?", "status": "todo"},
+        {"idea": "¿Y si la gravedad se apaga 5 segundos?", "status": "todo"}
+      ]
+    },
+    "sticklogic-3d": {
+      "brand_name": "StickLogic 3D",
+      "series": "What if you were…",
+      "lang": "en",
+      "ideas": [
+        {"idea": "What if you were raised by wolves?", "status": "todo"},
+        {"idea": "Could you survive a day in ancient Rome?", "status": "todo"},
+        {"idea": "Could you survive in 1000 AD?", "status": "todo"},
+        {"idea": "Survive with only 1 tool", "status": "todo"},
+        {"idea": "Could you live as a hunter-gatherer?", "status": "todo"}
+      ]
+    },
+    "voxelwhy": {
+      "brand_name": "VoxelWhy",
+      "series": "Why does…? in 30 s",
+      "lang": "en",
+      "ideas": [
+        {"idea": "Why is the sky blue?", "status": "todo"},
+        {"idea": "Why does ice float?", "status": "todo"},
+        {"idea": "Why can't you tickle yourself?", "status": "todo"},
+        {"idea": "Why do cats land on their feet?", "status": "todo"},
+        {"idea": "Why is the sea salty?", "status": "todo"}
+      ]
+    },
+    "briefframe-docs": {
+      "brand_name": "BriefFrame Docs",
+      "series": "The X nobody talks about",
+      "lang": "en",
+      "ideas": [
+        {"idea": "Undersea cables part 1", "status": "done", "job": "antigravity-studio/jobs/ag-briefframe-001-undersea-cables"},
+        {"idea": "Undersea cables part 2", "status": "todo"},
+        {"idea": "The company that makes every chip machine", "status": "todo"},
+        {"idea": "Where Dubai gets its water", "status": "todo"},
+        {"idea": "The loneliest tree", "status": "todo"},
+        {"idea": "The bridge built backwards", "status": "todo"}
+      ]
+    },
+    "deepmesh-stories": {
+      "brand_name": "DeepMesh Stories",
+      "series": "Size & mystery",
+      "lang": "en",
+      "ideas": [
+        {"idea": "The biggest wave ever measured", "status": "todo"},
+        {"idea": "Voyager 1", "status": "done", "job": "antigravity-studio/jobs/ag-deepmesh-001-voyager-signal"},
+        {"idea": "Mariana Trench vs Everest", "status": "todo"},
+        {"idea": "The ship that vanished", "status": "todo"},
+        {"idea": "The town under the lake", "status": "todo"}
+      ]
+    },
+    "maestro-nilo": {
+      "brand_name": "Maestro Nilo",
+      "series": "La lección de Nilo",
+      "lang": "es",
+      "ideas": [
+        {"idea": "La regla de los 2 minutos", "status": "todo"},
+        {"idea": "El bambú japonés", "status": "todo"},
+        {"idea": "Leones y ovejas", "status": "todo"},
+        {"idea": "La piedra y el agua", "status": "todo"},
+        {"idea": "El camino del 1%", "status": "todo"}
+      ]
+    },
+    "curionila-hindi": {
+      "brand_name": "CurioNila Hindi",
+      "series": "क्या आप जानते हैं?",
+      "lang": "hi",
+      "ideas": [
+        {"idea": "Hindi versions of each new CurioNila 'Superpoder animal' master (hi variant)", "status": "rolling"}
+      ]
+    },
+    "curionila-casos": {
+      "brand_name": "CurioNila Casos",
+      "series": "Golpes perfectos / Fugas imposibles",
+      "lang": "es",
+      "default_target_slots_utc": ["01:00", "23:30"],
+      "ideas": [
+        {"idea": "Golpes perfectos 1: moneda de oro de Berlín", "status": "approved", "job": "claude-moneda-oro-berlin-cine", "publish_at": "2026-12-16T16:00:00+00:00"},
+        {"idea": "Fugas imposibles 1: Alcatraz 1962", "status": "approved", "job": "claude-fuga-alcatraz-cine", "publish_at": "2026-12-17T16:00:00+00:00"},
+        {"idea": "Golpes perfectos 2: diamantes de Amberes", "status": "approved", "job": "claude-amberes-diamantes-cine", "publish_at": "2026-12-18T16:00:00+00:00"},
+        {"idea": "Golpes perfectos 3: Lustig vende la Torre Eiffel", "status": "approved", "job": "claude-torre-eiffel-estafa-cine", "publish_at": "2026-12-20T16:00:00+00:00"},
+        {"idea": "Misterios sin resolver 1: D.B. Cooper", "status": "approved", "job": "claude-db-cooper-cine", "publish_at": "2026-12-21T16:00:00+00:00"},
+        {"idea": "Fugas imposibles 2: Carlos Ghosn escapa en una caja", "status": "approved", "job": "claude-ghosn-caja-cine", "publish_at": "2026-12-19T18:00:00+00:00"},
+        {"idea": "¿Cómo desapareció el cuadro más robado del mundo?", "status": "todo", "target_slot_utc": "01:00"}
+      ]
+    },
+    "mazhavara-stories": {
+      "brand_name": "Mazhavara Stories",
+      "series": "Mazhavara folk tales",
+      "lang": "ml",
+      "ideas": [
+        {"idea": "Parayi Petta Panthirukulam origins (original folk adaptation)", "status": "todo"}
+      ]
+    }
+  }
+}

@@ -1,0 +1,610 @@
+import { FastifyInstance } from "fastify";
+import { google } from "googleapis";
+import { z } from "zod";
+import { AppConfigs, EnvConfig } from "../config.js";
+import { AppDb, getGlobalPause, setGlobalPause } from "../db/database.js";
+import { approveJobManually, registerAndEvaluateJob, rejectJob } from "../services/approvalRamp.js";
+import { sanitizeForFacebook } from "../services/captionSanitizer.js";
+import { evaluateExperiments } from "../services/experimentEngine.js";
+import { computeSeriesScoreboard, evaluateCollaborations, findLongformCandidates } from "../services/growthManager.js";
+import { checkAndRefreshTokens, encryptToken } from "../services/oauthMonitor.js";
+import { publishThreadsPost } from "../services/publishers/meta.js";
+import { runQueueTick } from "../services/queueWorker.js";
+import { findNextLegalSlot, validateSlot } from "../services/slotGuard.js";
+
+const JobInputSchema = z.object({
+  content_id: z.string().min(2),
+  channel_slug: z.string().min(2),
+  format: z.enum(["short", "long"]).optional(),
+  language: z.string().optional(),
+  title: z.string().min(1),
+  caption: z.string().optional(),
+  chapters: z.string().nullable().optional(),
+  hashtags: z.array(z.string()).optional(),
+  sources: z.array(z.string()).optional(),
+  disclosure: z.string().optional(),
+  contains_realistic_ai: z.boolean().optional(),
+  style_family: z.string().optional(),
+  cta_variant: z.string().optional(),
+  hook_preset: z.string().optional(),
+  experiment_id: z.string().nullable().optional(),
+  experiment_arm: z.string().nullable().optional(),
+  video_url: z.string().min(1),
+  cover_url: z.string().nullable().optional(),
+  thumb_b_url: z.string().nullable().optional(),
+  qa_sheets: z.record(z.string()).optional(),
+  video_sha256: z.string().min(8),
+  script_sha256: z.string().min(8),
+  qa_passed: z.boolean(),
+  duration_seconds: z.number().optional(),
+  parent_longform_job_id: z.string().nullable().optional(),
+  is_breaking_trend: z.boolean().optional(),
+});
+
+export function registerApiRoutes(
+  app: FastifyInstance,
+  db: AppDb,
+  configs: AppConfigs,
+  env: EnvConfig
+): void {
+  // Optional shared secret guard on mutating /api endpoints
+  app.addHook("onRequest", async (req, reply) => {
+    if (!env.studioApiSecret) return;
+    if (!req.url.startsWith("/api") || req.method === "GET") return;
+    const provided = req.headers["x-studio-secret"];
+    if (provided !== env.studioApiSecret) {
+      return reply.code(401).send({ error: "Unauthorized: invalid x-studio-secret" });
+    }
+  });
+
+  app.get("/api/health", async () => {
+    const chCount = (db.prepare(`SELECT COUNT(*) as c FROM channels`).get() as { c: number }).c;
+    const pendingCount = (
+      db.prepare(`SELECT COUNT(*) as c FROM jobs WHERE status = 'pending_review'`).get() as { c: number }
+    ).c;
+    return {
+      ok: true,
+      dry_run: env.dryRun,
+      global_pause: getGlobalPause(db),
+      channels_count: chCount,
+      pending_review_count: pendingCount,
+      now: new Date().toISOString(),
+    };
+  });
+
+  app.post("/api/settings/pause", async (req) => {
+    const body = z.object({ paused: z.boolean() }).parse(req.body);
+    setGlobalPause(db, body.paused);
+    return { global_pause: getGlobalPause(db) };
+  });
+
+  app.get("/api/channels", async () => {
+    const channels = db.prepare(`SELECT * FROM channels ORDER BY brand_name ASC`).all() as Array<any>;
+    const tokens = db
+      .prepare(`SELECT id, provider, account_key, channel_slug, expires_at, status, last_error, updated_at FROM oauth_tokens`)
+      .all() as Array<any>;
+    return {
+      channels: channels.map((c) => ({
+        ...c,
+        paused: Boolean(c.paused),
+        config: JSON.parse(c.config_json),
+        tokens: tokens.filter(
+          (t) => t.channel_slug === c.slug || (!t.channel_slug && Object.values(JSON.parse(c.config_json).destinations || {}).some((d: any) => d.hub && `hub:${d.hub}` === t.account_key))
+        ),
+      })),
+      shared_hubs: configs.channelsFile.shared_hubs,
+      tokens,
+    };
+  });
+
+  app.patch("/api/channels/:slug", async (req, reply) => {
+    const { slug } = req.params as { slug: string };
+    const body = z
+      .object({
+        approval_mode: z.enum(["ramp", "manual", "auto"]).optional(),
+        human_verify_first_n: z.number().int().min(0).max(50).optional(),
+        paused: z.boolean().optional(),
+      })
+      .parse(req.body);
+    const cur = db.prepare(`SELECT * FROM channels WHERE slug = ?`).get(slug) as any;
+    if (!cur) return reply.code(404).send({ error: "Channel not found" });
+
+    db.prepare(
+      `UPDATE channels SET approval_mode = ?, human_verify_first_n = ?, paused = ?, updated_at = ? WHERE slug = ?`
+    ).run(
+      body.approval_mode ?? cur.approval_mode,
+      body.human_verify_first_n ?? cur.human_verify_first_n,
+      body.paused === undefined ? cur.paused : body.paused ? 1 : 0,
+      new Date().toISOString(),
+      slug
+    );
+    return db.prepare(`SELECT * FROM channels WHERE slug = ?`).get(slug);
+  });
+
+  app.post("/api/oauth/connect", async (req) => {
+    const body = z
+      .object({
+        provider: z.string(),
+        account_key: z.string(),
+        channel_slug: z.string().nullable().optional(),
+        access_token: z.string().default(""),
+        refresh_token: z.string().default(""),
+        expires_in_seconds: z.number().default(3600 * 24 * 60),
+      })
+      .parse(req.body);
+    const expIso = new Date(Date.now() + body.expires_in_seconds * 1000).toISOString();
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO oauth_tokens (provider, account_key, channel_slug, access_token_enc, refresh_token_enc, expires_at, status, last_error, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'connected', NULL, ?)
+       ON CONFLICT(provider, account_key) DO UPDATE SET
+         access_token_enc = excluded.access_token_enc,
+         refresh_token_enc = excluded.refresh_token_enc,
+         expires_at = excluded.expires_at,
+         status = 'connected',
+         last_error = NULL,
+         updated_at = excluded.updated_at`
+    ).run(
+      body.provider,
+      body.account_key,
+      body.channel_slug || null,
+      encryptToken(body.access_token, env.tokenEncryptionKey),
+      encryptToken(body.refresh_token, env.tokenEncryptionKey),
+      expIso,
+      now
+    );
+    return { ok: true, account_key: body.account_key, expires_at: expIso };
+  });
+
+  app.get("/api/oauth/google/url", async (req, reply) => {
+    if (!process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET) {
+      return reply.code(400).send({ error: "Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in environment first" });
+    }
+    const { channel_slug } = req.query as { channel_slug?: string };
+    const oauth2 = new google.auth.OAuth2(
+      process.env.GOOGLE_CLIENT_ID,
+      process.env.GOOGLE_CLIENT_SECRET,
+      `${env.publicBaseUrl}/api/oauth/google/callback`
+    );
+    const url = oauth2.generateAuthUrl({
+      access_type: "offline",
+      prompt: "consent",
+      state: channel_slug || "curionila-main",
+      scope: [
+        "https://www.googleapis.com/auth/youtube.upload",
+        "https://www.googleapis.com/auth/youtube.force-ssl",
+        "https://www.googleapis.com/auth/yt-analytics.readonly",
+      ],
+    });
+    return { url };
+  });
+
+  app.get("/api/oauth/google/callback", async (req, reply) => {
+    const { code, state } = req.query as { code?: string; state?: string };
+    if (!code || !process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET) {
+      return reply.code(400).send({ error: "Missing OAuth code or Google credentials" });
+    }
+    const oauth2 = new google.auth.OAuth2(
+      process.env.GOOGLE_CLIENT_ID,
+      process.env.GOOGLE_CLIENT_SECRET,
+      `${env.publicBaseUrl}/api/oauth/google/callback`
+    );
+    const { tokens } = await oauth2.getToken(code);
+    const slug = state || "curionila-main";
+    const expIso = new Date(tokens.expiry_date || Date.now() + 3600 * 1000).toISOString();
+    db.prepare(
+      `INSERT INTO oauth_tokens (provider, account_key, channel_slug, access_token_enc, refresh_token_enc, expires_at, status, updated_at)
+       VALUES ('youtube', ?, ?, ?, ?, ?, 'connected', ?)
+       ON CONFLICT(provider, account_key) DO UPDATE SET
+         access_token_enc = excluded.access_token_enc,
+         refresh_token_enc = COALESCE(NULLIF(excluded.refresh_token_enc, ''), oauth_tokens.refresh_token_enc),
+         expires_at = excluded.expires_at,
+         status = 'connected',
+         updated_at = excluded.updated_at`
+    ).run(
+      `${slug}:youtube`,
+      slug,
+      encryptToken(tokens.access_token || "", env.tokenEncryptionKey),
+      encryptToken(tokens.refresh_token || "", env.tokenEncryptionKey),
+      expIso,
+      new Date().toISOString()
+    );
+    return reply.redirect("/#channels");
+  });
+
+  app.post("/api/oauth/check", async () => {
+    return checkAndRefreshTokens(db, {
+      encryptionKey: env.tokenEncryptionKey,
+      webhookUrl: env.alertWebhookUrl,
+      dryRun: env.dryRun,
+    });
+  });
+
+  app.get("/api/jobs", async (req) => {
+    const { status, channel_slug } = req.query as { status?: string; channel_slug?: string };
+    const clauses: string[] = [];
+    const args: any[] = [];
+    if (status) {
+      clauses.push("j.status = ?");
+      args.push(status);
+    }
+    if (channel_slug) {
+      clauses.push("j.channel_slug = ?");
+      args.push(channel_slug);
+    }
+    const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+    const rows = db
+      .prepare(
+        `SELECT j.*, c.brand_name, c.approval_mode, c.human_verify_first_n, c.verified_published_count
+         FROM jobs j JOIN channels c ON c.slug = j.channel_slug
+         ${where}
+         ORDER BY j.id DESC LIMIT 100`
+      )
+      .all(...args) as Array<any>;
+
+    return rows.map((r) => {
+      const posts = db.prepare(`SELECT * FROM scheduled_posts WHERE job_id = ? ORDER BY publish_at ASC`).all(r.id);
+      return {
+        ...r,
+        qa_passed: Boolean(r.qa_passed),
+        contains_realistic_ai: Boolean(r.contains_realistic_ai),
+        hashtags: JSON.parse(r.hashtags_json || "[]"),
+        sources: JSON.parse(r.sources_json || "[]"),
+        qa_sheets: JSON.parse(r.qa_sheets_json || "{}"),
+        facebook_scrubbed_preview: sanitizeForFacebook(
+          r.caption || "",
+          configs.policy.caption_rules.facebook_forbidden_internal_terms
+        ),
+        scheduled_posts: posts,
+      };
+    });
+  });
+
+  app.post("/api/jobs", async (req, reply) => {
+    const parsed = JobInputSchema.parse(req.body);
+    try {
+      const out = registerAndEvaluateJob(db, configs, parsed, {
+        alertWebhookUrl: env.alertWebhookUrl,
+      });
+      return reply.code(201).send(out);
+    } catch (err: any) {
+      return reply.code(400).send({ error: err.message });
+    }
+  });
+
+  app.post("/api/jobs/:id/approve", async (req, reply) => {
+    const jobId = Number((req.params as { id: string }).id);
+    const body = z
+      .object({
+        actor: z.string().default("owner"),
+        publish_at: z.string().optional(),
+      })
+      .parse(req.body || {});
+    try {
+      return approveJobManually(db, configs, {
+        jobId,
+        actor: body.actor,
+        publishAt: body.publish_at ? new Date(body.publish_at) : undefined,
+      });
+    } catch (err: any) {
+      return reply.code(400).send({ error: err.message });
+    }
+  });
+
+  app.post("/api/jobs/:id/reject", async (req, reply) => {
+    const jobId = Number((req.params as { id: string }).id);
+    const body = z
+      .object({
+        actor: z.string().default("owner"),
+        reason: z.string().default("Rejected during manual verification"),
+      })
+      .parse(req.body || {});
+    try {
+      return rejectJob(db, jobId, body.actor, body.reason);
+    } catch (err: any) {
+      return reply.code(404).send({ error: err.message });
+    }
+  });
+
+  app.get("/api/calendar", async () => {
+    return db
+      .prepare(
+        `SELECT sp.*, j.title, j.format, j.language, j.video_url, j.cover_url, c.brand_name
+         FROM scheduled_posts sp
+         JOIN jobs j ON j.id = sp.job_id
+         JOIN channels c ON c.slug = sp.channel_slug
+         ORDER BY sp.publish_at ASC LIMIT 200`
+      )
+      .all();
+  });
+
+  app.post("/api/calendar/validate", async (req) => {
+    const body = z
+      .object({
+        channel_slug: z.string(),
+        title: z.string(),
+        language: z.string().default("es"),
+        format: z.enum(["short", "long"]).default("short"),
+        publish_at: z.string(),
+        is_breaking_trend: z.boolean().optional(),
+      })
+      .parse(req.body);
+    return validateSlot(db, configs, {
+      channelSlug: body.channel_slug,
+      title: body.title,
+      language: body.language,
+      format: body.format,
+      publishAt: new Date(body.publish_at),
+      isBreakingTrend: body.is_breaking_trend,
+    });
+  });
+
+  app.get("/api/calendar/next-slot", async (req) => {
+    const q = req.query as { channel_slug: string; title?: string; language?: string; format?: "short" | "long" };
+    const slot = findNextLegalSlot(db, configs, {
+      channelSlug: q.channel_slug,
+      title: q.title || "Curiosity preview question?",
+      language: q.language || "es",
+      format: q.format || "short",
+      afterDate: new Date(Date.now() + 2.1 * 3600000),
+    });
+    return { next_slot_utc: slot.toISOString() };
+  });
+
+  app.get("/api/tiktok/queue", async () => {
+    return db
+      .prepare(
+        `SELECT sp.*, j.title, j.caption, j.video_url, j.cover_url, j.hashtags_json, j.disclosure, c.brand_name
+         FROM scheduled_posts sp
+         JOIN jobs j ON j.id = sp.job_id
+         JOIN channels c ON c.slug = sp.channel_slug
+         WHERE sp.platform = 'tiktok'
+         ORDER BY sp.publish_at ASC`
+      )
+      .all();
+  });
+
+  app.post("/api/tiktok/:postId/mark-done", async (req) => {
+    const postId = Number((req.params as { postId: string }).postId);
+    const body = z.object({ live_url: z.string().optional() }).parse(req.body || {});
+    db.prepare(
+      `UPDATE scheduled_posts SET state = 'published', live_url = ?, updated_at = ? WHERE id = ? AND platform = 'tiktok'`
+    ).run(body.live_url || "https://www.tiktok.com/@joetom851", new Date().toISOString(), postId);
+    return { ok: true };
+  });
+
+  app.get("/api/experiments", async () => {
+    return {
+      experiments: evaluateExperiments(db, configs),
+      scoreboard: computeSeriesScoreboard(db),
+      log: db.prepare(`SELECT * FROM experiments_log ORDER BY id DESC LIMIT 100`).all(),
+    };
+  });
+
+  app.get("/api/growth", async () => {
+    return {
+      collab_alerts: db.prepare(`SELECT * FROM collab_alerts ORDER BY id DESC LIMIT 50`).all(),
+      longform_candidates: findLongformCandidates(db),
+      trend_ideas: db.prepare(`SELECT * FROM trend_ideas ORDER BY id DESC LIMIT 120`).all(),
+      audit_tail: db.prepare(`SELECT * FROM approval_audit ORDER BY id DESC LIMIT 50`).all(),
+    };
+  });
+
+  app.post("/api/analytics/snapshot", async (req) => {
+    const body = z
+      .object({
+        channel_slug: z.string(),
+        content_id: z.string(),
+        platform: z.string().default("youtube"),
+        age_hours: z.number().default(24),
+        views: z.number().int().default(0),
+        likes: z.number().int().default(0),
+        comments: z.number().int().default(0),
+        subs_gained: z.number().int().default(0),
+        avg_pct_viewed: z.number().default(0),
+        stayed_to_watch: z.number().default(0),
+      })
+      .parse(req.body);
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO analytics_snapshots (channel_slug, content_id, platform, age_hours, views, likes, comments, subs_gained, avg_pct_viewed, stayed_to_watch, captured_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      body.channel_slug,
+      body.content_id,
+      body.platform,
+      body.age_hours,
+      body.views,
+      body.likes,
+      body.comments,
+      body.subs_gained,
+      body.avg_pct_viewed,
+      body.stayed_to_watch,
+      now
+    );
+    if (body.age_hours >= 40) {
+      const subsPer1k = body.views > 0 ? Number(((body.subs_gained / body.views) * 1000).toFixed(2)) : 0;
+      db.prepare(
+        `UPDATE experiments_log SET views_48h = ?, avg_pct_viewed = ?, stayed_to_watch = ?, subs_gained = ?, subs_per_1k = ?, updated_at = ?
+         WHERE content_id = ?`
+      ).run(body.views, body.avg_pct_viewed, body.stayed_to_watch, body.subs_gained, subsPer1k, now, body.content_id);
+    }
+    const newAlerts = evaluateCollaborations(db, configs);
+    return { ok: true, new_collab_alerts: newAlerts };
+  });
+
+  app.post("/api/growth/collabs/:id/done", async (req) => {
+    const id = Number((req.params as { id: string }).id);
+    db.prepare(`UPDATE collab_alerts SET status = 'done' WHERE id = ?`).run(id);
+    return { ok: true };
+  });
+
+  app.get("/api/polls", async () => {
+    const rows = db.prepare(`SELECT * FROM poll_packs ORDER BY id DESC LIMIT 50`).all() as Array<any>;
+    return rows.map((r) => ({
+      ...r,
+      options: JSON.parse(r.options_json),
+      card_image_urls: JSON.parse(r.card_image_urls_json),
+      threads_api_payload: JSON.parse(r.threads_api_payload_json),
+    }));
+  });
+
+  app.post("/api/polls", async (req, reply) => {
+    const body = z
+      .object({
+        channel_slug: z.string(),
+        language: z.string().default("es"),
+        question: z.string(),
+        options: z.array(z.object({ label: z.string(), subtitle: z.string().optional() })).min(2).max(4),
+        card_image_urls: z.array(z.string()),
+        social_visual_url: z.string().nullable().optional(),
+        youtube_community_copy: z.string(),
+        threads_api_payload: z.record(z.any()),
+      })
+      .parse(req.body);
+    const res = db
+      .prepare(
+        `INSERT INTO poll_packs (channel_slug, language, question, options_json, card_image_urls_json, social_visual_url, youtube_community_copy, threads_api_payload_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        body.channel_slug,
+        body.language,
+        body.question,
+        JSON.stringify(body.options),
+        JSON.stringify(body.card_image_urls),
+        body.social_visual_url || null,
+        body.youtube_community_copy,
+        JSON.stringify(body.threads_api_payload),
+        new Date().toISOString()
+      );
+    return reply.code(201).send(db.prepare(`SELECT * FROM poll_packs WHERE id = ?`).get(Number(res.lastInsertRowid)));
+  });
+
+  app.post("/api/polls/:id/publish-threads", async (req, reply) => {
+    const id = Number((req.params as { id: string }).id);
+    const row = db.prepare(`SELECT * FROM poll_packs WHERE id = ?`).get(id) as any;
+    if (!row) return reply.code(404).send({ error: "Poll not found" });
+    const payload = JSON.parse(row.threads_api_payload_json);
+    const tok = db
+      .prepare(`SELECT access_token_enc FROM oauth_tokens WHERE provider = 'threads' AND status = 'connected' LIMIT 1`)
+      .get() as { access_token_enc?: string } | undefined;
+
+    const pub = await publishThreadsPost({
+      threadsUserId: configs.channelsFile.shared_hubs.threads?.handle || "curio3dlab",
+      caption: payload.text,
+      pollAttachment: payload.poll_attachment,
+      accessToken: tok?.access_token_enc,
+      dryRun: env.dryRun,
+      jobIdStr: `poll_${id}`,
+    });
+    if (!pub.ok) return reply.code(400).send({ error: pub.error });
+    db.prepare(`UPDATE poll_packs SET threads_post_id = ?, threads_live_url = ? WHERE id = ?`).run(
+      pub.remotePostId || null,
+      pub.liveUrl || null,
+      id
+    );
+    return { ok: true, threads_live_url: pub.liveUrl };
+  });
+
+  app.post("/api/polls/:id/mark-youtube", async (req) => {
+    const id = Number((req.params as { id: string }).id);
+    db.prepare(`UPDATE poll_packs SET youtube_marked_posted = 1 WHERE id = ?`).run(id);
+    return { ok: true };
+  });
+
+  app.get("/api/comments", async () => {
+    return db.prepare(`SELECT * FROM comments_inbox ORDER BY id DESC LIMIT 100`).all();
+  });
+
+  app.post("/api/comments", async (req, reply) => {
+    const body = z
+      .object({
+        channel_slug: z.string(),
+        platform: z.string().default("youtube"),
+        remote_comment_id: z.string(),
+        video_content_id: z.string().optional(),
+        author: z.string().default("viewer"),
+        text: z.string(),
+        is_topic_request: z.boolean().optional(),
+      })
+      .parse(req.body);
+    const isReq = body.is_topic_request ?? /\?|haz|sobre|video|explain|por qué|why/i.test(body.text);
+    const res = db
+      .prepare(
+        `INSERT OR IGNORE INTO comments_inbox (channel_slug, platform, remote_comment_id, video_content_id, author, text, is_topic_request, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        body.channel_slug,
+        body.platform,
+        body.remote_comment_id,
+        body.video_content_id || null,
+        body.author,
+        body.text,
+        isReq ? 1 : 0,
+        new Date().toISOString()
+      );
+    return reply.code(201).send({ id: Number(res.lastInsertRowid), is_topic_request: isReq });
+  });
+
+  app.post("/api/comments/:id/promote", async (req, reply) => {
+    const id = Number((req.params as { id: string }).id);
+    const c = db.prepare(`SELECT * FROM comments_inbox WHERE id = ?`).get(id) as any;
+    if (!c) return reply.code(404).send({ error: "Comment not found" });
+    const now = new Date().toISOString();
+    const ch = configs.channelsFile.channels[c.channel_slug];
+    db.prepare(
+      `INSERT INTO trend_ideas (channel_slug, series, language, idea, source_note, status, created_at, updated_at)
+       VALUES (?, '', ?, ?, ?, 'todo', ?, ?)`
+    ).run(c.channel_slug, ch?.language || "es", c.text.slice(0, 140), `Comment from ${c.author}`, now, now);
+    db.prepare(`UPDATE comments_inbox SET promoted_to_sprint = 1 WHERE id = ?`).run(id);
+    return { ok: true };
+  });
+
+  app.post("/api/comments/:id/reply", async (req, reply) => {
+    const id = Number((req.params as { id: string }).id);
+    const body = z.object({ reply_text: z.string().min(1) }).parse(req.body);
+    const c = db.prepare(`SELECT * FROM comments_inbox WHERE id = ?`).get(id) as any;
+    if (!c) return reply.code(404).send({ error: "Comment not found" });
+    db.prepare(`UPDATE comments_inbox SET reply_text = ?, replied_at = ? WHERE id = ?`).run(
+      body.reply_text,
+      new Date().toISOString(),
+      id
+    );
+    return { ok: true };
+  });
+
+  app.get("/api/trends", async () => {
+    return db.prepare(`SELECT * FROM trend_ideas ORDER BY id DESC LIMIT 120`).all();
+  });
+
+  app.post("/api/trends", async (req, reply) => {
+    const body = z
+      .object({
+        channel_slug: z.string(),
+        series: z.string().default(""),
+        language: z.string().default("es"),
+        idea: z.string().min(3),
+        source_note: z.string().default("Trend Radar"),
+      })
+      .parse(req.body);
+    const now = new Date().toISOString();
+    const res = db
+      .prepare(
+        `INSERT INTO trend_ideas (channel_slug, series, language, idea, source_note, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'todo', ?, ?)`
+      )
+      .run(body.channel_slug, body.series, body.language, body.idea, body.source_note, now, now);
+    return reply.code(201).send(db.prepare(`SELECT * FROM trend_ideas WHERE id = ?`).get(Number(res.lastInsertRowid)));
+  });
+
+  app.post("/api/worker/tick", async () => {
+    return runQueueTick(db, configs, {
+      mediaDir: env.mediaDir,
+      dryRun: env.dryRun,
+      tokenEncryptionKey: env.tokenEncryptionKey,
+      alertWebhookUrl: env.alertWebhookUrl,
+    });
+  });
+}
