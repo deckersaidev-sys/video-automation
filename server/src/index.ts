@@ -48,7 +48,8 @@ export function buildServer(overrides: { dbPath?: string; mediaDir?: string; dry
   registerApiRoutes(app, db, configs, env);
 
   const tasks: cron.ScheduledTask[] = [];
-  if (overrides.enableCron !== false) {
+  const enableCron = overrides.enableCron ?? env.enableInternalCron;
+  if (enableCron) {
     tasks.push(
       cron.schedule("*/5 * * * *", () => {
         void runQueueTick(db, configs, {

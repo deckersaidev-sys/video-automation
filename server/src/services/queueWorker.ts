@@ -39,7 +39,7 @@ export async function runQueueTick(
   db: AppDb,
   configs: AppConfigs,
   env: { mediaDir: string; dryRun: boolean; tokenEncryptionKey: string; alertWebhookUrl: string },
-  options: { now?: Date } = {}
+  options: { now?: Date; maxPostsPerTick?: number } = {}
 ): Promise<WorkerTickSummary> {
   if (getGlobalPause(db)) {
     return { paused: true, rescheduledAntiBurst: 0, publishedCount: 0, failedCount: 0, deferredMirrors: 0 };
@@ -108,11 +108,16 @@ export async function runQueueTick(
     )
     .all(now.toISOString()) as Array<any>;
 
+  const batch =
+    options.maxPostsPerTick && options.maxPostsPerTick > 0
+      ? due.slice(0, options.maxPostsPerTick)
+      : due;
+
   let publishedCount = 0;
   let failedCount = 0;
   let deferredMirrors = 0;
 
-  for (const post of due) {
+  for (const post of batch) {
     const chConfig = configs.channelsFile.channels[post.channel_slug];
     if (!chConfig) continue;
 

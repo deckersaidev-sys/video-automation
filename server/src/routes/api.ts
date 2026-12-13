@@ -55,7 +55,14 @@ export function registerApiRoutes(
     if (!pathname.startsWith("/api")) return;
     if (pathname === "/api/health" || pathname === "/api/oauth/google/callback") return;
 
-    const provided = typeof req.headers["x-studio-secret"] === "string" ? req.headers["x-studio-secret"] : "";
+    let provided = typeof req.headers["x-studio-secret"] === "string" ? req.headers["x-studio-secret"] : "";
+    if (!provided && pathname === "/api/cron/tick") {
+      try {
+        provided = new URL(req.url, "http://localhost").searchParams.get("key") || "";
+      } catch {
+        provided = "";
+      }
+    }
     const expectedBuf = Buffer.from(env.studioApiSecret, "utf8");
     const providedBuf = Buffer.from(provided, "utf8");
     const ok =
@@ -620,4 +627,27 @@ export function registerApiRoutes(
       alertWebhookUrl: env.alertWebhookUrl,
     });
   });
+
+  const handleCronTick = async () => {
+    const queue = await runQueueTick(
+      db,
+      configs,
+      {
+        mediaDir: env.mediaDir,
+        dryRun: env.dryRun,
+        tokenEncryptionKey: env.tokenEncryptionKey,
+        alertWebhookUrl: env.alertWebhookUrl,
+      },
+      { maxPostsPerTick: 2 }
+    );
+    const oauth = await checkAndRefreshTokens(db, {
+      encryptionKey: env.tokenEncryptionKey,
+      webhookUrl: env.alertWebhookUrl,
+      dryRun: env.dryRun,
+    });
+    return { ok: true, queue, oauth, now: new Date().toISOString() };
+  };
+
+  app.get("/api/cron/tick", handleCronTick);
+  app.post("/api/cron/tick", handleCronTick);
 }

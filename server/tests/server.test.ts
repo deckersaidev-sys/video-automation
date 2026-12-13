@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { loadConfigs } from "../src/config.js";
+import { loadConfigs, resolveDefaultDataDir } from "../src/config.js";
 import { openDatabase, setGlobalPause } from "../src/db/database.js";
 import { buildServer } from "../src/index.js";
 import { approveJobManually, registerAndEvaluateJob } from "../src/services/approvalRamp.js";
@@ -454,9 +454,30 @@ test("STUDIO_API_SECRET protects /api routes while leaving /api/health and OAuth
     const oauthCb = await app.inject({ method: "GET", url: "/api/oauth/google/callback" });
     assert.notEqual(oauthCb.statusCode, 401);
     assert.equal(oauthCb.statusCode, 400);
+
+    const cronNoAuth = await app.inject({ method: "GET", url: "/api/cron/tick" });
+    assert.equal(cronNoAuth.statusCode, 401);
+
+    const cronBadAuth = await app.inject({ method: "GET", url: "/api/cron/tick?key=wrong-secret" });
+    assert.equal(cronBadAuth.statusCode, 401);
+
+    const cronOk = await app.inject({ method: "GET", url: "/api/cron/tick?key=super-secret-test-key" });
+    assert.equal(cronOk.statusCode, 200);
+    const cronBody = cronOk.json();
+    assert.equal(cronBody.ok, true);
+    assert.ok(cronBody.queue && typeof cronBody.queue.publishedCount === "number");
+    assert.ok(cronBody.oauth && typeof cronBody.oauth.checked === "number");
   } finally {
     await app.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("resolveDefaultDataDir persists Hostinger data outside rotating hbuilds versions directory", () => {
+  assert.equal(
+    resolveDefaultDataDir("/home/u123456/domains/vantalume.com/hbuilds/versions/42/nodejs"),
+    "/home/u123456/domains/vantalume.com/curionila-data"
+  );
+});
+
 

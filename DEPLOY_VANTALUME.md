@@ -1,67 +1,82 @@
 # Deploying CurioNila Studio on `vantalume.com` (Zero-Postiz Stack)
 
-This codebase is pre-configured to run the custom Node.js 22 Postiz-replacement server and 12-channel dashboard at **`https://studio.vantalume.com`**, with public media served from **`https://media.vantalume.com`** (Cloudflare R2 free tier).
-
-> **Important Note on Hostinger:** Registering `vantalume.com` on Hostinger gives you **DNS management** (and SSL via Caddy/Cloudflare/PaaS), while the persistent Node.js server + SQLite database runs in a container on a VPS, always-free cloud VM, or Node host.
+This codebase is ready to run **directly on your existing Hostinger Web Hosting plan** (using Hostinger's built-in Node.js 22 Web App runner + free SSL + Cron Jobs) with **$0 extra hosting cost** and **$0 Postiz fees** — or on a VPS with automatic Caddy HTTPS.
 
 ---
 
-## 1. Hostinger DNS Setup for `vantalume.com`
+## Method 1 (Recommended — $0 Extra Cost): Hostinger Web Hosting Plan (`vantalume.com`)
 
-Open **Hostinger hPanel -> Domains -> `vantalume.com` -> DNS / Nameservers -> Manage DNS records**:
+Hostinger Web Hosting runs Node.js 22 + Fastify directly under hPanel, provisions free SSL automatically, and runs scheduled URL Cron Jobs in UTC. Our server automatically stores your SQLite database and media outside Hostinger's rotating `hbuilds/` directory (`~/domains/{domain}/curionila-data/curionila.sqlite`) so data persists across every redeploy and rollback.
 
-1. **`studio.vantalume.com` (Dashboard & OAuth Callbacks)**
-   - **If using a VPS** (Hostinger KVM VPS, Oracle Cloud Always Free VM, Hetzner, DigitalOcean):
-     - Type: `A` · Name: `studio` · Points to: `<YOUR_SERVER_PUBLIC_IPV4>` · TTL: `300` (or `14400`)
-   - **If using Railway / Render / Fly.io or a Cloudflare Tunnel:**
-     - Type: `CNAME` · Name: `studio` · Points to: `<YOUR_PAAS_OR_TUNNEL_HOSTNAME>`
-2. **`media.vantalume.com` (Optional — Cloudflare R2 Public Media URL for IG / FB / Threads)**
-   - In Cloudflare R2 -> bucket `curionila-media` -> **Settings -> Custom Domains -> Connect Domain** -> enter `media.vantalume.com`.
-   - Copy the `CNAME` target Cloudflare shows into Hostinger DNS (Type: `CNAME`, Name: `media`).
+### Step 1 — Open Node.js Web App Upload in Hostinger hPanel
+1. Go to **hPanel → Websites → Add Website → Push your code, we host it → Upload your files**.
+   - Target domain: `vantalume.com` *(if `vantalume.com` already shows a blank placeholder website on your plan, remove that empty placeholder slot first—or deploy onto subdomain `studio.vantalume.com`)*.
+2. Upload **`curionila-hostinger-webapp.zip`** *(or generate a fresh one anytime with `python3 scripts/build-hostinger-zip.py`)*.
 
----
+### Step 2 — Confirm Auto-Detected Build Settings
+Confirm these settings before clicking Deploy:
+- **Framework preset:** `Fastify` (or `Other`)
+- **Runtime / Node.js version:** `Node.js` · `22`
+- **Package manager:** `npm` *(auto-detected from `package-lock.json`)*
+- **Build command:** `build` *(runs `npm run build` / `tsc -p tsconfig.json`)*
+- **Output directory:** *(leave empty)*
+- **Entry file:** `dist/index.js`
 
-## 2. Choose Your 24/7 Hosting Option
+### Step 3 — Fill in the 4 Detected Environment Variables & Deploy
+Hostinger detects `.env.example` automatically and prompts you for 4 starter keys:
+- `DRY_RUN` = `true` *(keep `true` for initial tests; flip to `false` once OAuth is connected)*
+- `PUBLIC_BASE_URL` = `https://vantalume.com` *(or `https://studio.vantalume.com` if you chose the subdomain)*
+- `STUDIO_API_SECRET` = *(enter a strong random password — required to unlock the web dashboard & API)*
+- `TOKEN_ENCRYPTION_KEY` = *(enter a random 32-character secret to encrypt stored OAuth tokens)*
+- *(Optional recommended variable in Environment variables)*: `ENABLE_INTERNAL_CRON` = `false` *(since Step 4 uses Hostinger's reliable Cron Job)*
 
-### Option A — Hostinger KVM VPS or any Ubuntu/Debian VPS (Automatic HTTPS with Caddy)
-```bash
-git clone https://github.com/deckersaidev-sys/video-automation.git
-cd video-automation
-cp .env.example .env
-# Edit .env: set strong STUDIO_API_SECRET (32+ chars) and TOKEN_ENCRYPTION_KEY (32 chars)
-# Verify STUDIO_DOMAIN=studio.vantalume.com and PUBLIC_BASE_URL=https://studio.vantalume.com
+Click **Deploy**. Once green, visit your live domain and unlock with `STUDIO_API_SECRET` (or verify `GET https://vantalume.com/api/health` returns `ok: true`).
 
-docker compose -f docker-compose.prod.yml up -d --build
-```
-Caddy (`caddy:2-alpine`) automatically provisions and renews Let's Encrypt HTTPS certificates for `https://studio.vantalume.com` and reverse-proxies requests up to `1GB` to the Node server.
-
-### Option B — Free / Low-Cost Hosts (When You Only Have the Domain)
-1. **Oracle Cloud Always Free ARM VM (`$0/mo`, 24 GB RAM):** Ubuntu VM + open ports `80`/`443` + run Option A above (`docker compose -f docker-compose.prod.yml up -d --build`).
-2. **Cloudflare Tunnel (`$0/mo`):** Run the container locally or on any spare Linux box (`docker compose up -d`), point `cloudflared` to `http://localhost:4007`, and bind custom hostname `studio.vantalume.com`.
-3. **Railway / Render / Fly.io:** Deploy directly from the root `Dockerfile`, attach a persistent volume to `/app/server/data`, add custom domain `studio.vantalume.com`, and point your Hostinger `CNAME` record to it.
-
----
-
-## 3. Exact URLs to Paste into Free Official Developer Portals
-
-Once **`https://studio.vantalume.com`** is live:
-
-1. **Google Cloud Console (YouTube Data API v3 + YouTube Analytics API — all 12 channels):**
-   - Authorized JavaScript origins: `https://studio.vantalume.com`
-   - Authorized redirect URI: `https://studio.vantalume.com/api/oauth/google/callback`
-2. **Meta Developer App (Instagram Reels, Facebook Reels, Threads & Native Threads Polls):**
-   - App Domain: `studio.vantalume.com`
-   - Public video fetch host (R2): `https://media.vantalume.com`
-3. **Bluesky (`@curio3dlab.bsky.social`):**
-   - Generate an App Password and set `BLUESKY_HANDLE` + `BLUESKY_APP_PASSWORD` in `.env` (no domain callback needed).
-
----
-
-## 4. Production Security & Verify-First-3 Checklist
-
-1. **Lock the public dashboard:** Always set a strong random `STUDIO_API_SECRET` and `TOKEN_ENCRYPTION_KEY` in `.env` before exposing `https://studio.vantalume.com` to the public internet. All `/api/*` routes (except `/api/health` and Google's `/api/oauth/google/callback`) require `x-studio-secret`, and opening the dashboard in a browser prompts for your unlock secret.
-2. **Pass the secret from remote CLI submits:**
+### Step 4 — Enable the 5-Minute Hostinger Queue & OAuth Cron Job
+Because shared Web Hosting workers don't keep an infinite background daemon guarantees across idle sleeps, add one lightweight Hostinger Cron Job:
+1. Open your Node.js website dashboard → **Advanced → Cron Jobs → Custom**.
+2. Set schedule to **`*/5 * * * *`** (every 5 minutes).
+3. Enter the command:
    ```bash
-   STUDIO_API_SECRET="..." PYTHONPATH=studio python3 -m curionila_engine.cli submit outputs/my-job --server https://studio.vantalume.com
+   curl -s "https://vantalume.com/api/cron/tick?key=YOUR_STUDIO_API_SECRET"
    ```
-3. **Verify before auto-scheduling:** Start with `DRY_RUN=true`. Connect YouTube in **Channels & OAuth**, confirm `/api/health` returns `dry_run: true`, then set `DRY_RUN=false`. Each channel still enforces **"Verify First 3 -> Auto-Schedule"** (`approval_mode: "ramp"`, `human_verify_first_n: 3`) until 3 verified publishes complete cleanly.
+   *(Replace `vantalume.com` with `studio.vantalume.com` if deployed on a subdomain, and paste your actual `STUDIO_API_SECRET`.)*
+
+Each cron tick checks overdue anti-burst rescheduling, processes up to 2 due posts cleanly inside Hostinger's 120s HTTP timeout, and proactively refreshes expiring OAuth tokens.
+
+### Step 5 — Add Free Official OAuth & R2 Keys Anytime (No Extra Fees)
+Open **Environment variables** in your Hostinger Node.js website dashboard when ready for live publishing:
+1. **YouTube Data API v3 + Analytics API (all 12 channels):**
+   - Google Cloud Authorized redirect URI: `https://vantalume.com/api/oauth/google/callback` *(or `https://studio.vantalume.com/api/oauth/google/callback`)*
+   - Add `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, save (triggers quick redeploy), then click **Connect** in the **Channels & OAuth** tab.
+2. **Cloudflare R2 Free Tier (Public Video URLs for IG / FB / Threads):**
+   - Set `R2_ENDPOINT_URL`, `R2_BUCKET_NAME`, `R2_PUBLIC_BASE_URL=https://media.vantalume.com` (bind `media` `CNAME` in Hostinger DNS -> Cloudflare R2 Custom Domain), `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`.
+3. **Meta Developer App (Instagram Reels, Facebook Reels, Threads & Polls):**
+   - App Domain: `vantalume.com` (or `studio.vantalume.com`); add `META_APP_ID` and `META_APP_SECRET`.
+4. **Bluesky (`@curio3dlab.bsky.social`):**
+   - Set `BLUESKY_HANDLE` and `BLUESKY_APP_PASSWORD`.
+
+Once verified in `DRY_RUN=true`, change `DRY_RUN=false` and **"Verify First 3 -> Auto-Schedule"** remains active per channel (`approval_mode: "ramp"`, `human_verify_first_n: 3`).
+
+---
+
+## Remote Video CLI -> Your Live Hostinger Server
+
+Once your Hostinger site is up, Antigravity renders your upgraded MP4s remotely and submits them directly to your dashboard with:
+```bash
+STUDIO_API_SECRET="YOUR_STUDIO_API_SECRET" PYTHONPATH=studio \
+  python3 -m curionila_engine.cli submit outputs/my-job --server https://vantalume.com
+```
+`curionila_engine` reads `STUDIO_API_SECRET` (or `--secret`) and authenticates automatically via the `x-studio-secret` header.
+
+---
+
+## Method 2 (Optional — If Upgrading to a VPS / Docker Later)
+
+If you ever move to a Hostinger KVM VPS, Oracle Always Free ARM VM, Hetzner, or DigitalOcean:
+1. Point `studio.vantalume.com` (`A` record) in **Hostinger hPanel → Domains → `vantalume.com` → DNS Management** to your server's IPv4.
+2. Copy `.env.example` to `.env`, set `PUBLIC_BASE_URL=https://studio.vantalume.com`, and run:
+   ```bash
+   docker compose -f docker-compose.prod.yml up -d --build
+   ```
+Caddy (`Caddyfile`) automatically provisions Let's Encrypt HTTPS certificates and proxies uploads up to `1GB`.

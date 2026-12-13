@@ -10,6 +10,7 @@ export function resolveProjectRoot(): string {
     return path.resolve(process.env.CURIONILA_ROOT);
   }
   const candidates = [
+    path.resolve(__dirname, ".."),
     path.resolve(__dirname, "../.."),
     path.resolve(process.cwd(), ".."),
     process.cwd(),
@@ -21,6 +22,18 @@ export function resolveProjectRoot(): string {
     }
   }
   return path.resolve(__dirname, "../..");
+}
+
+export function resolveDefaultDataDir(projectRoot: string): string {
+  const norm = projectRoot.replace(/\\/g, "/");
+  const hbIdx = norm.indexOf("/hbuilds/");
+  if (hbIdx !== -1) {
+    return path.posix.join(norm.slice(0, hbIdx), "curionila-data");
+  }
+  if (fs.existsSync(path.join(projectRoot, "server", "package.json"))) {
+    return path.join(projectRoot, "server", "data");
+  }
+  return path.join(projectRoot, "data");
 }
 
 export const PROJECT_ROOT = resolveProjectRoot();
@@ -116,6 +129,7 @@ export interface EnvConfig {
   dbPath: string;
   mediaDir: string;
   dryRun: boolean;
+  enableInternalCron: boolean;
   studioApiSecret: string;
   tokenEncryptionKey: string;
   alertWebhookUrl: string;
@@ -123,12 +137,14 @@ export interface EnvConfig {
 }
 
 export function getEnvConfig(): EnvConfig {
+  const defaultDataDir = resolveDefaultDataDir(PROJECT_ROOT);
   return {
     port: Number(process.env.PORT || 4007),
     host: process.env.HOST || "0.0.0.0",
-    dbPath: process.env.DB_PATH || path.join(PROJECT_ROOT, "server", "data", "curionila.sqlite"),
-    mediaDir: process.env.SERVER_MEDIA_DIR || path.join(PROJECT_ROOT, "server", "data", "media"),
+    dbPath: process.env.DB_PATH || path.join(defaultDataDir, "curionila.sqlite"),
+    mediaDir: process.env.SERVER_MEDIA_DIR || path.join(defaultDataDir, "media"),
     dryRun: process.env.DRY_RUN !== "false",
+    enableInternalCron: process.env.ENABLE_INTERNAL_CRON !== "false",
     studioApiSecret: process.env.STUDIO_API_SECRET || "",
     tokenEncryptionKey: process.env.TOKEN_ENCRYPTION_KEY || "",
     alertWebhookUrl: process.env.ALERT_WEBHOOK_URL || "",
