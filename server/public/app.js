@@ -657,6 +657,41 @@ function renderPollsAndTikTok() {
   });
 }
 
+let inboxRequest = 0;
+const unsavedCommentDrafts = new Map();
+const commentFilters = { channel: "", review: "all" };
+
+function commentInboxUrl() {
+  const query = new URLSearchParams();
+  if (commentFilters.channel) query.set("channel", commentFilters.channel);
+  if (commentFilters.review !== "all") query.set("review", commentFilters.review);
+  return "/api/comments" + (query.size ? "?" + query.toString() : "");
+}
+
+async function reloadCommentInbox() {
+  const request = ++inboxRequest;
+  const rows = await api(commentInboxUrl());
+  if (request !== inboxRequest) return;
+  state.comments = rows;
+  renderComments();
+}
+
+function commentVideoLink(c) {
+  if (c.platform !== "youtube" || !/^[A-Za-z0-9_-]{11}$/.test(c.video_content_id || "")) return "";
+  const url = "https://www.youtube.com/watch?v=" + encodeURIComponent(c.video_content_id) +
+    "&lc=" + encodeURIComponent(c.remote_comment_id || "");
+  return `<p class="panel-desc">${c.video_title ? `<strong>${esc(c.video_title)}</strong> · ` : ""}<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">Open on YouTube</a></p>`;
+}
+
+function populateCommentChannels() {
+  const picker = document.getElementById("comments-channel-filter");
+  if (!picker) return;
+  picker.innerHTML = '<option value="">All channels</option>' + state.channels.map(c =>
+    `<option value="${esc(c.slug)}">${esc(c.brand_name)}</option>`).join("");
+  picker.value = commentFilters.channel;
+}
+
+
 let commentSyncRunning = false;
 let commentAutoSyncAttempted = false;
 
@@ -671,8 +706,7 @@ async function syncYouTubeComments() {
   status.textContent = "Checking connected YouTube channels…";
   try {
     const report = await api("/api/comments/sync-youtube", { method: "POST" });
-    state.comments = await api("/api/comments");
-    renderComments();
+    await reloadCommentInbox();
     if (!report.connected) {
       status.textContent = "No verified YouTube connections. Connect a channel under Channels & OAuth.";
     } else if (report.failed.length) {
@@ -700,23 +734,44 @@ function renderComments() {
           <div class="meta-row">
             <span class="status-tag">${esc(c.channel_slug)}</span>
             <span class="status-tag">${esc(c.platform)}</span>
-            ${c.promoted_to_sprint ? `<span class="status-tag status-ok">Added to Sprint</span>` : ""}
+            ${c.promoted_to_sprint ? `<span class="status-tag status-ok">Saved as video idea</span>` : ""}
           </div>
+          ${commentVideoLink(c)}
           <p><strong>${esc(c.author)}:</strong> ${esc(c.text)}</p>
           <div class="form-row">
-            ${!c.promoted_to_sprint ? `<button type="button" class="btn btn-secondary promote-cmt-btn" data-id="${c.id}">Promote to Sprint Queue</button>` : ""}
-            <input type="text" class="text-input grow" id="reply-txt-${c.id}" value="${esc(c.reply_text || "")}" placeholder="Draft reply..." />
+            ${!c.promoted_to_sprint ? `<button type="button" class="btn btn-secondary promote-cmt-btn" data-id="${c.id}">Save as video idea</button>` : ""}
+            <button type="button" class="btn btn-secondary review-cmt-btn" data-id="${c.id}" data-reviewed="${c.reviewed_at ? "1" : "0"}">${c.reviewed_at ? "Mark as needing review" : "Mark reviewed"}</button>
+            <input type="text" class="text-input grow comment-draft-input" data-id="${c.id}" id="reply-txt-${c.id}" value="${esc(unsavedCommentDrafts.get(String(c.id)) ?? c.reply_text ?? "")}" placeholder="Draft reply..." />
             <button type="button" class="btn btn-primary reply-cmt-btn" data-id="${c.id}">Save Reply Draft</button>
           </div>
         </article>`
         )
         .join("")
-    : `<article class="card"><p class="panel-desc">No comments are in the inbox yet.</p></article>`;
+    : `<article class="card"><p class="panel-desc">${commentFilters.channel || commentFilters.review !== "all" ? "No comments match these filters." : "No comments are in the inbox yet."}</p></article>`;
+
+  el.querySelectorAll(".comment-draft-input").forEach(input => {
+    input.addEventListener("input", () => unsavedCommentDrafts.set(input.dataset.id, input.value));
+  });
+  el.querySelectorAll(".review-cmt-btn").forEach(button => {
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      try {
+        const reviewed = button.dataset.reviewed !== "1";
+        await api(`/api/comments/${button.dataset.id}/review`, { method: "PATCH", body: { reviewed } });
+        await reloadCommentInbox();
+        toast(reviewed ? "Marked as reviewed" : "Moved back to Needs review");
+      } catch (err) {
+        toast(err.message);
+      } finally {
+        button.disabled = false;
+      }
+    });
+  });
 
   el.querySelectorAll(".promote-cmt-btn").forEach((b) => {
     b.addEventListener("click", async () => {
       await api(`/api/comments/${b.dataset.id}/promote`, { method: "POST" });
-      toast("Comment promoted to Sprint Queue");
+      toast("Saved as video idea");
       await refreshAll();
     });
   });
@@ -725,6 +780,7 @@ function renderComments() {
       const txt = document.getElementById(`reply-txt-${b.dataset.id}`).value.trim();
       if (!txt) return;
       await api(`/api/comments/${b.dataset.id}/reply`, { method: "POST", body: { reply_text: txt } });
+      unsavedCommentDrafts.delete(b.dataset.id);
       toast("Draft saved locally; nothing posted");
       await refreshAll();
     });
@@ -947,6 +1003,7 @@ function populateSelects() {
 }
 
 async function refreshAll() {
+  const commentViewUrl = commentInboxUrl();
   const [health, chData, jobs, calendar, experiments, growth, polls, tiktok, comments, trends, r2Status] =
     await Promise.all([
       api("/api/health"),
@@ -957,7 +1014,7 @@ async function refreshAll() {
       api("/api/growth"),
       api("/api/polls"),
       api("/api/tiktok/queue"),
-      api("/api/comments"),
+      api(commentViewUrl),
       api("/api/trends"),
       api("/api/storage/r2-cleanup/status", { cache: "no-store" }).catch((err) => {
         if (String(err?.message || "").includes("locked")) throw err;
@@ -972,7 +1029,8 @@ async function refreshAll() {
   state.growth = growth;
   state.polls = polls;
   state.tiktok = tiktok;
-  state.comments = comments;
+  if (commentViewUrl === commentInboxUrl()) state.comments = comments;
+  populateCommentChannels();
   state.trends = trends;
   state.r2Status = r2Status;
 
@@ -997,6 +1055,13 @@ document.addEventListener("DOMContentLoaded", () => {
   setupTabs();
   if (window.location.hash === "#channels") document.getElementById("tab-channels")?.click();
   if (window.location.hash === "#comments") document.getElementById("tab-comments")?.click();
+  for (const [id, key] of [["comments-channel-filter", "channel"], ["comments-review-filter", "review"]]) {
+    document.getElementById(id)?.addEventListener("change", event => {
+      commentFilters[key] = event.target.value;
+      void reloadCommentInbox().catch(err => toast(err.message));
+    });
+  }
+
   document.getElementById("comments-sync-btn")?.addEventListener("click", () => void syncYouTubeComments());
   document.getElementById("modal-close").addEventListener("click", () => document.getElementById("sheet-modal").close());
   document.getElementById("filter-job-status").addEventListener("change", renderJobs);

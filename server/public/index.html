@@ -213,6 +213,11 @@
         </div>
       </div>
       <div class="form-row"><button id="comments-sync-btn" type="button" class="btn btn-secondary">Sync YouTube comments</button><span id="comments-sync-status" class="panel-desc" role="status">Imports recent public comments. No replies are sent.</span></div>
+      <div class="form-row">
+        <label>Channel <select id="comments-channel-filter" class="select-input"><option value="">All channels</option></select></label>
+        <label>Review status <select id="comments-review-filter" class="select-input"><option value="all">All comments</option><option value="new">Needs review</option><option value="reviewed">Reviewed</option></select></label>
+      </div>
+
       <div id="comments-list" class="stack-list"></div>
     </section>
 
@@ -277,6 +282,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="/app.js" type="module"></script>
+  <script src="/app.js?v=comment-inbox-2" type="module"></script>
 </body>
 </html>

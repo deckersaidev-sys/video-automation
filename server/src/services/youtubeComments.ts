@@ -18,11 +18,11 @@ export function createYouTubeCommentSync(db: AppDb, configs: AppConfigs, env: En
   let previous: Awaited<ReturnType<typeof sync>> | undefined;
   let nextRun = 0;
   const upsert = db.prepare(`INSERT INTO comments_inbox
-    (channel_slug, platform, remote_comment_id, video_content_id, author, text, is_topic_request, created_at)
-    VALUES (?, 'youtube', ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(remote_comment_id) DO UPDATE SET author=excluded.author, text=excluded.text
+    (channel_slug, platform, remote_comment_id, video_content_id, video_title, author, text, is_topic_request, created_at)
+    VALUES (?, 'youtube', ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(remote_comment_id) DO UPDATE SET author=excluded.author, text=excluded.text, video_title=COALESCE(excluded.video_title, comments_inbox.video_title)
     WHERE comments_inbox.platform='youtube' AND comments_inbox.channel_slug=excluded.channel_slug
-    AND (comments_inbox.author<>excluded.author OR comments_inbox.text<>excluded.text)`);
+    AND (comments_inbox.author<>excluded.author OR comments_inbox.text<>excluded.text OR (excluded.video_title IS NOT NULL AND comments_inbox.video_title IS NOT excluded.video_title))`);
 
   async function sync() {
     const tokens = db.prepare(`SELECT channel_slug, remote_account_id, access_token_enc, refresh_token_enc, expires_at
@@ -72,12 +72,12 @@ export function createYouTubeCommentSync(db: AppDb, configs: AppConfigs, env: En
             const videos = await yt.videos.list({
               part: ["status", "snippet"], id: [...new Set(comments.map(comment => comment.videoId))],
             }, options);
-            const publicOwned = new Set((videos.data.items || []).filter(video =>
+            const publicOwned = new Map((videos.data.items || []).filter(video =>
               video.status?.privacyStatus === "public" && video.snippet?.channelId === token.remote_account_id
-            ).map(video => video.id));
+            ).map(video => [video.id, video.snippet?.title || null]));
             for (const comment of comments) {
               if (!publicOwned.has(comment.videoId)) continue;
-              changed += Number(upsert.run(token.channel_slug, comment.id, comment.videoId, comment.author,
+              changed += Number(upsert.run(token.channel_slug, comment.id, comment.videoId, publicOwned.get(comment.videoId) ?? null, comment.author,
                 comment.text, /[?¿]|\b(why|how|explain|please cover)\b/i.test(comment.text) ? 1 : 0, comment.date).changes);
             }
           }

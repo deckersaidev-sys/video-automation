@@ -35,7 +35,7 @@ test("YouTube sync imports only public videos, deduplicates, and preserves reply
           thread("new-id", "aaaaaaaaaaa")] } };
       } },
       videos: { list: async () => ({ data: { items: [
-        { id: "aaaaaaaaaaa", snippet: { channelId }, status: { privacyStatus: "public" } },
+        { id: "aaaaaaaaaaa", snippet: { channelId, title: "The public video" }, status: { privacyStatus: "public" } },
         { id: "bbbbbbbbbbb", snippet: { channelId }, status: { privacyStatus: "private" } },
       ] } }) },
     })) as typeof google.youtube);
@@ -50,6 +50,17 @@ test("YouTube sync imports only public videos, deduplicates, and preserves reply
     assert.equal(inbox.length, 2);
     assert.equal(inbox[0].remote_comment_id, "new-id");
     assert.equal(inbox[0].is_topic_request, 1);
+    assert.equal(inbox[0].video_title, "The public video");
+    const review = "/api/comments/" + inbox[0].id + "/review";
+    assert.equal((await app.inject({ method: "PATCH", url: review, payload: { reviewed: true } })).statusCode, 401);
+    assert.equal((await app.inject({ method: "PATCH", url: review, headers, payload: { reviewed: true } })).statusCode, 200);
+    const reviewed = (await app.inject({ url: "/api/comments?channel=curionila-main&review=reviewed", headers })).json();
+    assert.deepEqual(reviewed.map((row: any) => row.remote_comment_id), ["new-id"]);
+    const pending = (await app.inject({ url: "/api/comments?channel=curionila-main&review=new", headers })).json();
+    assert.deepEqual(pending.map((row: any) => row.remote_comment_id), ["public-id"]);
+    assert.deepEqual((await app.inject({ url: "/api/comments?channel=curionila-pets", headers })).json(), []);
+    assert.equal((await app.inject({ method: "PATCH", url: review, headers, payload: { reviewed: false } })).statusCode, 200);
+    assert.deepEqual((await app.inject({ url: "/api/comments?review=reviewed", headers })).json(), []);
     assert.equal(inbox.find((row: any) => row.remote_comment_id === "public-id").reply_text, "Saved draft");
     assert.equal(inbox.find((row: any) => row.remote_comment_id === "public-id").text, "Why does this happen?");
   } finally {

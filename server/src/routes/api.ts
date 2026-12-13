@@ -1073,9 +1073,32 @@ export function registerApiRoutes(
     return { ok: true, youtube_posted_at: nowIso };
   });
 
-  app.get("/api/comments", async () => {
-    return db.prepare(`SELECT * FROM comments_inbox ORDER BY created_at DESC, id DESC LIMIT 100`).all();
+  app.get("/api/comments", async (req) => {
+    const filters = z.object({
+      channel: z.string().max(100).optional(),
+      review: z.enum(["all", "new", "reviewed"]).optional(),
+    }).parse(req.query);
+    const clauses: string[] = [];
+    const params: string[] = [];
+    if (filters.channel) {
+      clauses.push("channel_slug = ?");
+      params.push(filters.channel);
+    }
+    if (filters.review === "new") clauses.push("reviewed_at IS NULL");
+    if (filters.review === "reviewed") clauses.push("reviewed_at IS NOT NULL");
+    const where = clauses.length ? "WHERE " + clauses.join(" AND ") : "";
+    return db.prepare(`SELECT * FROM comments_inbox ${where} ORDER BY created_at DESC, id DESC LIMIT 100`).all(...params);
   });
+
+  app.patch("/api/comments/:id/review", async (req, reply) => {
+    const { id } = z.object({ id: z.coerce.number().int().positive() }).parse(req.params);
+    const { reviewed } = z.object({ reviewed: z.boolean() }).parse(req.body);
+    const saved = db.prepare("UPDATE comments_inbox SET reviewed_at = ? WHERE id = ?")
+      .run(reviewed ? new Date().toISOString() : null, id);
+    if (!saved.changes) return reply.code(404).send({ error: "Comment not found" });
+    return { ok: true, reviewed };
+  });
+
 
   const syncYouTubeComments = createYouTubeCommentSync(db, configs, env);
   app.post("/api/comments/sync-youtube", async (_req, reply) => {

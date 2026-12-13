@@ -208,6 +208,12 @@ export function openDatabase(dbPath: string, configs: AppConfigs): AppDb {
     );
   `);
 
+  // Older databases keep all comments and saved drafts.
+  const commentCols = new Set((db.prepare("PRAGMA table_info(comments_inbox)").all() as Array<{ name: string }>).map(column => column.name));
+  if (!commentCols.has("video_title")) db.exec("ALTER TABLE comments_inbox ADD COLUMN video_title TEXT");
+  if (!commentCols.has("reviewed_at")) db.exec("ALTER TABLE comments_inbox ADD COLUMN reviewed_at TEXT");
+
+
   const oauthCols = db.prepare(`PRAGMA table_info(oauth_tokens)`).all() as Array<{ name: string }>;
   const oauthColSet = new Set(oauthCols.map((c) => c.name));
   if (!oauthColSet.has("remote_account_id")) {
