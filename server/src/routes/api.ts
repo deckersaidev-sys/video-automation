@@ -26,6 +26,7 @@ import {
   runDailyR2CleanupIfDue,
   runR2Cleanup,
 } from "../services/r2Cleanup.js";
+import { createYouTubeCommentSync } from "../services/youtubeComments.js";
 import { createYouTubeStatsReader } from "../services/youtubeStats.js";
 import { findNextLegalSlot, validateSlot } from "../services/slotGuard.js";
 
@@ -1073,7 +1074,14 @@ export function registerApiRoutes(
   });
 
   app.get("/api/comments", async () => {
-    return db.prepare(`SELECT * FROM comments_inbox ORDER BY id DESC LIMIT 100`).all();
+    return db.prepare(`SELECT * FROM comments_inbox ORDER BY created_at DESC, id DESC LIMIT 100`).all();
+  });
+
+  const syncYouTubeComments = createYouTubeCommentSync(db, configs, env);
+  app.post("/api/comments/sync-youtube", async (_req, reply) => {
+    reply.header("Cache-Control", "private, no-store");
+    if (!env.studioApiSecret) return reply.code(503).send({ error: "Lock Studio before syncing comments" });
+    return syncYouTubeComments();
   });
 
   app.post("/api/comments", async (req, reply) => {

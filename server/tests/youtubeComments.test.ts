@@ -1,0 +1,59 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { google } from "googleapis";
+import { buildServer } from "../src/index.js";
+
+test("YouTube sync imports only public videos, deduplicates, and preserves reply drafts", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "studio-youtube-comments-"));
+  const { app, db, configs } = buildServer({
+    dbPath: path.join(dir, "db.sqlite"), mediaDir: path.join(dir, "media"),
+    enableCron: false, studioApiSecret: "test-comment-key",
+  });
+  const channelId = configs.channelsFile.channels["curionila-main"].youtube_channel_id || "UC0123456789012345678901";
+  const url = "/api/comments/sync-youtube";
+  const headers = { "x-studio-secret": "test-comment-key" };
+  let calls = 0;
+  try {
+    assert.equal((await app.inject({ method: "POST", url })).statusCode, 401);
+    db.prepare(`UPDATE oauth_tokens SET remote_account_id=?, access_token_enc='mock', status='connected'
+      WHERE provider='youtube' AND account_key='curionila-main:youtube'`).run(channelId);
+    db.prepare(`INSERT INTO comments_inbox (channel_slug, platform, remote_comment_id, author, text, reply_text, created_at)
+      VALUES ('curionila-main','youtube','public-id','Viewer','Original','Saved draft','2026-12-01T12:00:00.000Z')`).run();
+    const thread = (id: string, videoId: string) => ({ snippet: { topLevelComment: { id, snippet: {
+      videoId, textDisplay: "Why does this happen?", authorDisplayName: "Viewer", publishedAt: "2026-12-05T10:00:00Z",
+    } } } });
+    t.mock.method(google, "youtube", (() => ({
+      commentThreads: { list: async (params: any) => {
+        calls++;
+        assert.equal(params.allThreadsRelatedToChannelId, channelId);
+        assert.equal(params.textFormat, "plainText");
+        assert.equal(params.moderationStatus, "published");
+        return { data: { items: [thread("public-id", "aaaaaaaaaaa"), thread("private-id", "bbbbbbbbbbb"),
+          thread("new-id", "aaaaaaaaaaa")] } };
+      } },
+      videos: { list: async () => ({ data: { items: [
+        { id: "aaaaaaaaaaa", snippet: { channelId }, status: { privacyStatus: "public" } },
+        { id: "bbbbbbbbbbb", snippet: { channelId }, status: { privacyStatus: "private" } },
+      ] } }) },
+    })) as typeof google.youtube);
+    const first = await app.inject({ method: "POST", url, headers });
+    assert.equal(first.statusCode, 200);
+    assert.equal(first.json().changed, 2);
+    assert.equal(first.json().synced, 1);
+    const next = await app.inject({ method: "POST", url, headers });
+    assert.equal(next.json().cached, true);
+    assert.equal(calls, 1);
+    const inbox = (await app.inject({ url: "/api/comments", headers })).json();
+    assert.equal(inbox.length, 2);
+    assert.equal(inbox[0].remote_comment_id, "new-id");
+    assert.equal(inbox[0].is_topic_request, 1);
+    assert.equal(inbox.find((row: any) => row.remote_comment_id === "public-id").reply_text, "Saved draft");
+    assert.equal(inbox.find((row: any) => row.remote_comment_id === "public-id").text, "Why does this happen?");
+  } finally {
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

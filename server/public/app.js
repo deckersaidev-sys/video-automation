@@ -91,6 +91,7 @@ function setupTabs() {
         p.classList.toggle("active", p.id === `panel-${target}`);
       });
       if (target === "channels") void loadYouTubeSummaries();
+      if (target === "comments" && state.health && !commentAutoSyncAttempted) void syncYouTubeComments();
     });
   });
 }
@@ -656,6 +657,39 @@ function renderPollsAndTikTok() {
   });
 }
 
+let commentSyncRunning = false;
+let commentAutoSyncAttempted = false;
+
+async function syncYouTubeComments() {
+  if (commentSyncRunning || (state.health?.auth_protected && !getStudioSecret())) return;
+  const button = document.getElementById("comments-sync-btn");
+  const status = document.getElementById("comments-sync-status");
+  if (!button || !status) return;
+  commentSyncRunning = true;
+  commentAutoSyncAttempted = true;
+  button.disabled = true;
+  status.textContent = "Checking connected YouTube channels…";
+  try {
+    const report = await api("/api/comments/sync-youtube", { method: "POST" });
+    state.comments = await api("/api/comments");
+    renderComments();
+    if (!report.connected) {
+      status.textContent = "No verified YouTube connections. Connect a channel under Channels & OAuth.";
+    } else if (report.failed.length) {
+      status.textContent = `Checked ${report.synced} of ${report.connected} channels. Could not check: ${report.failed.join(", ")}.`;
+    } else {
+      const time = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(new Date(report.checked_at));
+      status.textContent = `YouTube checked at ${time} · ${report.synced} channels${report.cached ? " · recent check reused" : ` · ${report.changed} new or updated`}`;
+    }
+  } catch (err) {
+    status.textContent = err.message || "Could not sync YouTube comments.";
+  } finally {
+    commentSyncRunning = false;
+    button.disabled = false;
+  }
+}
+
+
 function renderComments() {
   const el = document.getElementById("comments-list");
   el.innerHTML = state.comments.length
@@ -673,12 +707,12 @@ function renderComments() {
           <div class="form-row">
             ${!c.promoted_to_sprint ? `<button type="button" class="btn btn-secondary promote-cmt-btn" data-id="${c.id}">Promote to Sprint Queue</button>` : ""}
             <input type="text" class="text-input grow" id="reply-txt-${c.id}" value="${esc(c.reply_text || "")}" placeholder="Draft reply..." />
-            <button type="button" class="btn btn-primary reply-cmt-btn" data-id="${c.id}">Save Reply</button>
+            <button type="button" class="btn btn-primary reply-cmt-btn" data-id="${c.id}">Save Reply Draft</button>
           </div>
         </article>`
         )
         .join("")
-    : `<article class="card"><p class="panel-desc">No comments synced yet.</p></article>`;
+    : `<article class="card"><p class="panel-desc">No comments are in the inbox yet.</p></article>`;
 
   el.querySelectorAll(".promote-cmt-btn").forEach((b) => {
     b.addEventListener("click", async () => {
@@ -692,7 +726,7 @@ function renderComments() {
       const txt = document.getElementById(`reply-txt-${b.dataset.id}`).value.trim();
       if (!txt) return;
       await api(`/api/comments/${b.dataset.id}/reply`, { method: "POST", body: { reply_text: txt } });
-      toast("Reply saved");
+      toast("Draft saved locally; nothing posted");
       await refreshAll();
     });
   });
@@ -952,6 +986,7 @@ async function refreshAll() {
   renderPollsAndTikTok();
   renderComments();
   renderChannels();
+  if (document.getElementById("panel-comments")?.classList.contains("active") && !commentAutoSyncAttempted) void syncYouTubeComments();
 
   if (!autoR2ScanAttempted && state.r2Status?.r2_configured && !state.r2Status?.last_report?.plan?.r2_live_listed) {
     autoR2ScanAttempted = true;
@@ -962,6 +997,8 @@ async function refreshAll() {
 document.addEventListener("DOMContentLoaded", () => {
   setupTabs();
   if (window.location.hash === "#channels") document.getElementById("tab-channels")?.click();
+  if (window.location.hash === "#comments") document.getElementById("tab-comments")?.click();
+  document.getElementById("comments-sync-btn")?.addEventListener("click", () => void syncYouTubeComments());
   document.getElementById("modal-close").addEventListener("click", () => document.getElementById("sheet-modal").close());
   document.getElementById("filter-job-status").addEventListener("change", renderJobs);
   document.getElementById("r2-refresh-btn")?.addEventListener("click", () => {
