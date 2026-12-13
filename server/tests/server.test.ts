@@ -559,6 +559,9 @@ test("Meta /inspect & /connect verify Pages + @curio_nila IG ID, encrypt tokens,
         { status: 200 }
       );
     }
+    if (u.includes("/17841499887766?fields=id,username")) {
+      return new Response(JSON.stringify({ id: "17841499887766", username: "curio_nila" }), { status: 200 });
+    }
     throw new Error(`Unexpected fetch URL: ${u}`);
   }) as typeof fetch;
 
@@ -1428,6 +1431,162 @@ test("Multi-platform fan-out covers all 12 channels, respects short_only & conne
   }
 });
 
+test("Meta /connect with long-lived exchange resolves IG via direct page fallback, verifies debug_token expiry, and rejects mismatched IG handle", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "curionila-meta-fallback-"));
+  const origFetch = globalThis.fetch;
+  const prevAppId = process.env.META_APP_ID;
+  const prevAppSecret = process.env.META_APP_SECRET;
+  process.env.META_APP_ID = "2098118924221538";
+  process.env.META_APP_SECRET = "test-meta-secret";
 
+  let igUsername = "curio_nila";
+  globalThis.fetch = (async (input: any) => {
+    const u = String(input);
+    if (u.includes("/oauth/access_token")) {
+      return new Response(JSON.stringify({ access_token: "long-lived-user-tok" }), { status: 200 });
+    }
+    if (u.includes("/me?fields=id,name")) {
+      return new Response(JSON.stringify({ id: "99887766", name: "Owner" }), { status: 200 });
+    }
+    if (u.includes("/me/permissions")) {
+      return new Response(
+        JSON.stringify({
+          data: [
+            { permission: "pages_show_list", status: "granted" },
+            { permission: "pages_read_engagement", status: "granted" },
+            { permission: "pages_manage_posts", status: "granted" },
+            { permission: "instagram_basic", status: "granted" },
+            { permission: "instagram_content_publish", status: "granted" },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    if (u.includes("/me/accounts")) {
+      return new Response(
+        JSON.stringify({
+          data: [
+            { id: "61597448902045", name: "Curio 3D Lab", access_token: "page-tok-3d", tasks: ["MANAGE", "CREATE_CONTENT"] },
+            { id: "61597130518572", name: "CurioNila", access_token: "page-tok-main", tasks: ["MANAGE", "CREATE_CONTENT"] },
+            { id: "61597115224422", name: "CurioNila Pets", access_token: "page-tok-pets", tasks: ["MANAGE", "CREATE_CONTENT"] },
+            { id: "61597999999999", name: "Mazhavara Stories", access_token: "page-tok-mazha", tasks: ["MANAGE", "CREATE_CONTENT"] },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    if (u.includes("/61597130518572?fields=instagram_business_account")) {
+      return new Response(
+        JSON.stringify({ id: "61597130518572", connected_instagram_account: { id: "17841465509081382" } }),
+        { status: 200 }
+      );
+    }
+    if (u.includes("?fields=instagram_business_account")) {
+      return new Response(JSON.stringify({ id: "page-no-ig" }), { status: 200 });
+    }
+    if (u.includes("/17841465509081382?fields=id,username")) {
+      return new Response(JSON.stringify({ id: "17841465509081382", username: igUsername }), { status: 200 });
+    }
+    if (u.includes("/debug_token")) {
+      const tok = new URL(u).searchParams.get("input_token") || "";
+      if (tok.startsWith("page-tok-")) {
+        return new Response(
+          JSON.stringify({
+            data: { app_id: "2098118924221538", is_valid: true, expires_at: 0, data_access_expires_at: 0, type: "PAGE" },
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          data: {
+            app_id: "2098118924221538",
+            is_valid: true,
+            expires_at: 1802000000,
+            data_access_expires_at: 1802000000,
+            type: "USER",
+          },
+        }),
+        { status: 200 }
+      );
+    }
+    throw new Error(`Unexpected fetch URL: ${u}`);
+  }) as typeof fetch;
 
+  const encKey = "0123456789abcdef0123456789abcdef";
+  const dbPath = path.join(dir, "meta-fallback.sqlite");
+  const { app, db } = buildServer({
+    dbPath,
+    mediaDir: path.join(dir, "media"),
+    dryRun: true,
+    enableCron: false,
+    studioApiSecret: "meta-sec-fallback",
+    tokenEncryptionKey: encKey,
+  });
 
+  try {
+    const connRes = await app.inject({
+      method: "POST",
+      url: "/api/oauth/meta/connect",
+      headers: { "x-studio-secret": "meta-sec-fallback" },
+      payload: { access_token: "short-user-tok", confirm: true },
+    });
+    assert.equal(connRes.statusCode, 200);
+    const conn = connRes.json();
+    assert.equal(conn.exchange.attempted, true);
+    assert.equal(conn.exchange.ok, true);
+    assert.equal(conn.connected.length, 5);
+    assert.equal(conn.missing.length, 0);
+    assert.equal(connRes.payload.includes("short-user-tok"), false);
+    assert.equal(connRes.payload.includes("long-lived-user-tok"), false);
+    assert.equal(connRes.payload.includes("page-tok-"), false);
+
+    const igRow = db
+      .prepare(
+        `SELECT remote_account_id, remote_account_name, expires_at, access_token_enc FROM oauth_tokens WHERE account_key = 'curionila-main:instagram'`
+      )
+      .get() as { remote_account_id: string; remote_account_name: string; expires_at: string | null; access_token_enc: string };
+    assert.equal(igRow.remote_account_id, "17841465509081382");
+    assert.equal(igRow.remote_account_name, "@curio_nila");
+    assert.equal(igRow.expires_at, new Date(1802000000 * 1000).toISOString());
+    assert.equal(decryptToken(igRow.access_token_enc, encKey), "long-lived-user-tok");
+
+    for (const fbKey of [
+      "curionila-main:facebook",
+      "curionila-pets:facebook",
+      "hub:facebook_3d_hub",
+      "mazhavara-stories:facebook",
+    ]) {
+      const fbRow = db
+        .prepare(`SELECT expires_at FROM oauth_tokens WHERE account_key = ?`)
+        .get(fbKey) as { expires_at: string | null };
+      assert.equal(fbRow.expires_at, null);
+    }
+
+    // Mismatched IG handle during /connect must reject overwriting the verified IG row
+    igUsername = "wrong_handle";
+    const badRes = await app.inject({
+      method: "POST",
+      url: "/api/oauth/meta/connect",
+      headers: { "x-studio-secret": "meta-sec-fallback" },
+      payload: { access_token: "short-user-tok-2", confirm: true },
+    });
+    assert.equal(badRes.statusCode, 200);
+    const bad = badRes.json();
+    assert.ok(bad.missing.some((m: string) => m.includes("curionila-main:instagram")));
+
+    const igAfter = db
+      .prepare(`SELECT remote_account_id, remote_account_name FROM oauth_tokens WHERE account_key = 'curionila-main:instagram'`)
+      .get() as { remote_account_id: string; remote_account_name: string };
+    assert.equal(igAfter.remote_account_id, "17841465509081382");
+    assert.equal(igAfter.remote_account_name, "@curio_nila");
+  } finally {
+    globalThis.fetch = origFetch;
+    if (prevAppId === undefined) delete process.env.META_APP_ID;
+    else process.env.META_APP_ID = prevAppId;
+    if (prevAppSecret === undefined) delete process.env.META_APP_SECRET;
+    else process.env.META_APP_SECRET = prevAppSecret;
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

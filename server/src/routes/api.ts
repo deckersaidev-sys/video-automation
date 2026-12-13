@@ -11,11 +11,13 @@ import { evaluateExperiments } from "../services/experimentEngine.js";
 import { computeSeriesScoreboard, evaluateCollaborations, findLongformCandidates } from "../services/growthManager.js";
 import { checkAndRefreshTokens, decryptToken, encryptToken } from "../services/oauthMonitor.js";
 import {
+  debugMetaToken,
   exchangeForLongLivedMetaToken,
   inspectMetaAccessToken,
   inspectThreadsAccessToken,
   MetaInspectedPage,
   publishThreadsPost,
+  verifyInstagramTokenAccess,
 } from "../services/publishers/meta.js";
 import { runQueueTick } from "../services/queueWorker.js";
 import {
@@ -284,13 +286,14 @@ export function registerApiRoutes(
     for (const ch of Object.values(configs.channelsFile.channels)) {
       if (ch.destinations.instagram && !ch.destinations.instagram.hub && !ch.destinations.instagram.token_key) {
         const normHandle = (ch.destinations.instagram.handle || "").replace(/^@/, "").trim().toLowerCase();
-        const byHandle = pages.find(
-          (p) =>
-            p.instagram_business_account &&
-            (p.instagram_business_account.username || "").replace(/^@/, "").trim().toLowerCase() === normHandle
-        );
+        const matchesExpectedHandle = (p?: MetaInspectedPage) => {
+          if (!p?.instagram_business_account || !/^\d+$/.test(p.instagram_business_account.id)) return false;
+          const actual = (p.instagram_business_account.username || "").replace(/^@/, "").trim().toLowerCase();
+          return Boolean(actual) && (!normHandle || actual === normHandle);
+        };
         const fbSibling = fbTargets.find((f) => f.channel_slug === ch.slug)?.matched_page;
-        const hit = byHandle || (fbSibling?.instagram_business_account ? fbSibling : undefined);
+        const byHandle = pages.find((p) => matchesExpectedHandle(p));
+        const hit = matchesExpectedHandle(fbSibling) ? fbSibling : byHandle;
         igTargets.push({
           account_key: `${ch.slug}:instagram`,
           channel_slug: ch.slug,
@@ -359,7 +362,20 @@ export function registerApiRoutes(
 
     let userToken = body.access_token.trim();
     let userExpiresIn: number | null = null;
+    const exchangeDiag: {
+      attempted: boolean;
+      ok: boolean;
+      error: string | null;
+      exchanged_expires_in: number | null;
+    } = {
+      attempted: false,
+      ok: false,
+      error: null,
+      exchanged_expires_in: null,
+    };
+
     if (process.env.META_APP_ID && process.env.META_APP_SECRET) {
+      exchangeDiag.attempted = true;
       const exch = await exchangeForLongLivedMetaToken({
         accessToken: userToken,
         appId: process.env.META_APP_ID,
@@ -367,7 +383,11 @@ export function registerApiRoutes(
       });
       if (exch.ok && exch.access_token) {
         userToken = exch.access_token;
-        userExpiresIn = exch.expires_in ?? 5184000;
+        exchangeDiag.ok = true;
+        exchangeDiag.exchanged_expires_in = exch.expires_in ?? null;
+        userExpiresIn = exch.expires_in ?? null;
+      } else {
+        exchangeDiag.error = exch.error || "exchange_failed";
       }
     }
 
@@ -377,12 +397,15 @@ export function registerApiRoutes(
       appSecret: process.env.META_APP_SECRET,
     });
     if (!info.ok) {
-      return reply.code(400).send({ error: info.error, permissions: info.permissions });
+      return reply.code(400).send({ error: info.error, permissions: info.permissions, exchange: exchangeDiag });
     }
 
-    if (!userExpiresIn && info.debug?.expires_at && info.debug.expires_at > 0) {
-      const diff = info.debug.expires_at - Math.floor(Date.now() / 1000);
-      if (diff > 0) userExpiresIn = diff;
+    let userExpIso: string | null = null;
+    if (typeof info.debug?.expires_at === "number") {
+      if (info.debug.expires_at === 0) userExpIso = null;
+      else if (info.debug.expires_at > 0) userExpIso = new Date(info.debug.expires_at * 1000).toISOString();
+    } else if (userExpiresIn && userExpiresIn > 0) {
+      userExpIso = new Date(Date.now() + userExpiresIn * 1000).toISOString();
     }
 
     const { fbTargets, igTargets } = mapMetaAssets(info.pages);
@@ -392,19 +415,47 @@ export function registerApiRoutes(
       return reply.code(400).send({
         error: "No expected CurioNila Facebook Pages or @curio_nila IG Business Account matched this token",
         permissions: info.permissions,
+        exchange: exchangeDiag,
       });
     }
 
     const now = new Date().toISOString();
     const scopesStr = info.permissions.granted.join(",");
-    const userExpIso = userExpiresIn ? new Date(Date.now() + userExpiresIn * 1000).toISOString() : null;
-    const connected: Array<{ provider: string; account_key: string; remote_account_id: string; remote_account_name: string }> = [];
+    const connected: Array<{
+      provider: string;
+      account_key: string;
+      remote_account_id: string;
+      remote_account_name: string;
+      expires_at: string | null;
+      lifetime: "never_expiring" | "expiring" | "unverified";
+      token_source?: string;
+    }> = [];
+    const igFailed: string[] = [];
 
     for (const t of matchedFb) {
       const page = t.matched_page!;
       const tokToStore = page.page_access_token || userToken;
-      // Page access tokens derived from a long-lived user token do not expire; keep null unless short-lived only
-      const pageExpIso = page.page_access_token ? null : userExpIso;
+      let pageExpIso: string | null = page.page_access_token ? null : userExpIso;
+      let pageLifetime: "never_expiring" | "expiring" | "unverified" = "unverified";
+      if (process.env.META_APP_ID && process.env.META_APP_SECRET) {
+        const pageDbg = await debugMetaToken({
+          inputToken: tokToStore,
+          appId: process.env.META_APP_ID,
+          appSecret: process.env.META_APP_SECRET,
+        });
+        if (pageDbg && typeof pageDbg.expires_at === "number") {
+          if (pageDbg.expires_at === 0) {
+            pageExpIso = null;
+            pageLifetime = "never_expiring";
+          } else if (pageDbg.expires_at > 0) {
+            pageExpIso = new Date(pageDbg.expires_at * 1000).toISOString();
+            pageLifetime = "expiring";
+          }
+        } else {
+          pageExpIso = userExpIso;
+          pageLifetime = "unverified";
+        }
+      }
       upsertOauthToken.run(
         "facebook",
         t.account_key,
@@ -422,21 +473,78 @@ export function registerApiRoutes(
         account_key: t.account_key,
         remote_account_id: page.id,
         remote_account_name: page.name,
+        expires_at: pageExpIso,
+        lifetime: pageLifetime,
       });
     }
 
     for (const t of matchedIg) {
       const ig = t.linked_page!.instagram_business_account!;
-      const igHandle = `@${(ig.username || t.expected_handle || "curio_nila").replace(/^@/, "")}`;
+      const candidates: Array<{ token: string; source: string }> = [
+        { token: userToken, source: exchangeDiag.ok ? "long_lived_user_token" : "user_token" },
+      ];
+      if (t.linked_page?.page_access_token && t.linked_page.page_access_token !== userToken) {
+        candidates.push({ token: t.linked_page.page_access_token, source: "page_access_token" });
+      }
+
+      let verifiedTok: string | null = null;
+      let tokenSource = "";
+      let verifiedUsername = ig.username || "";
+      let lastErr = "";
+      for (const cand of candidates) {
+        const ver = await verifyInstagramTokenAccess({
+          igUserId: ig.id,
+          accessToken: cand.token,
+          expectedUsername: t.expected_handle,
+        });
+        if (ver.ok) {
+          verifiedTok = cand.token;
+          tokenSource = cand.source;
+          verifiedUsername = ver.username || verifiedUsername;
+          break;
+        }
+        lastErr = ver.error || "verification_failed";
+      }
+
+      if (!verifiedTok) {
+        igFailed.push(`${t.account_key} (${t.expected_handle}: ${lastErr || "verification_failed"})`);
+        continue;
+      }
+
+      let igExpIso: string | null = userExpIso;
+      let igLifetime: "never_expiring" | "expiring" | "unverified" =
+        info.debug?.expires_at === 0
+          ? "never_expiring"
+          : typeof info.debug?.expires_at === "number" && info.debug.expires_at > 0
+            ? "expiring"
+            : "unverified";
+      if (process.env.META_APP_ID && process.env.META_APP_SECRET) {
+        const igDbg = await debugMetaToken({
+          inputToken: verifiedTok,
+          appId: process.env.META_APP_ID,
+          appSecret: process.env.META_APP_SECRET,
+        });
+        if (igDbg && typeof igDbg.expires_at === "number") {
+          if (igDbg.expires_at === 0) {
+            igExpIso = null;
+            igLifetime = "never_expiring";
+          } else if (igDbg.expires_at > 0) {
+            igExpIso = new Date(igDbg.expires_at * 1000).toISOString();
+            igLifetime = "expiring";
+          }
+        }
+      }
+
+      const igHandle = `@${(verifiedUsername || t.expected_handle || "curio_nila").replace(/^@/, "")}`;
       upsertOauthToken.run(
         "instagram",
         t.account_key,
         t.channel_slug,
         ig.id,
         igHandle,
-        encryptToken(userToken, env.tokenEncryptionKey),
+        encryptToken(verifiedTok, env.tokenEncryptionKey),
         "",
-        userExpIso,
+        igExpIso,
         scopesStr,
         now
       );
@@ -445,6 +553,9 @@ export function registerApiRoutes(
         account_key: t.account_key,
         remote_account_id: ig.id,
         remote_account_name: igHandle,
+        expires_at: igExpIso,
+        lifetime: igLifetime,
+        token_source: tokenSource,
       });
     }
 
@@ -455,11 +566,15 @@ export function registerApiRoutes(
 
     const missing = [
       ...fbTargets.filter((t) => !t.matched_page).map((t) => `${t.account_key} (${t.brand_name})`),
-      ...igTargets.filter((t) => !t.linked_page?.instagram_business_account).map((t) => `${t.account_key} (${t.expected_handle})`),
+      ...igTargets
+        .filter((t) => !t.linked_page?.instagram_business_account)
+        .map((t) => `${t.account_key} (${t.expected_handle})`),
+      ...igFailed,
     ];
 
     return {
       ok: true,
+      exchange: exchangeDiag,
       connected,
       missing,
       permissions: info.permissions,

@@ -57,7 +57,7 @@ export async function exchangeForLongLivedMetaToken(params: {
   appId: string;
   appSecret: string;
   graphVersion?: string;
-}): Promise<{ ok: boolean; access_token?: string; expires_in?: number; error?: string }> {
+}): Promise<{ ok: boolean; access_token?: string; expires_in?: number | null; error?: string }> {
   const graphVer = params.graphVersion || process.env.META_GRAPH_VERSION || "v21.0";
   const qs = new URLSearchParams({
     grant_type: "fb_exchange_token",
@@ -73,8 +73,67 @@ export async function exchangeForLongLivedMetaToken(params: {
   return {
     ok: true,
     access_token: String(data.access_token),
-    expires_in: Number(data.expires_in || 5184000),
+    expires_in: typeof data.expires_in === "number" && data.expires_in > 0 ? Number(data.expires_in) : null,
   };
+}
+
+export async function debugMetaToken(params: {
+  inputToken: string;
+  appId?: string;
+  appSecret?: string;
+  graphVersion?: string;
+}): Promise<MetaInspectResult["debug"]> {
+  const graphVer = params.graphVersion || process.env.META_GRAPH_VERSION || "v21.0";
+  const tok = params.inputToken.trim();
+  if (!tok || !params.appId || !params.appSecret) {
+    return null;
+  }
+  const appTok = `${params.appId}|${params.appSecret}`;
+  try {
+    const resp = await fetch(
+      `https://graph.facebook.com/${graphVer}/debug_token?input_token=${encodeURIComponent(tok)}&access_token=${encodeURIComponent(appTok)}`
+    );
+    if (!resp.ok) return null;
+    const dbgJson = (await resp.json()) as any;
+    return dbgJson?.data || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function verifyInstagramTokenAccess(params: {
+  igUserId: string;
+  accessToken: string;
+  expectedUsername: string;
+  graphVersion?: string;
+}): Promise<{ ok: boolean; id?: string; username?: string; error?: string }> {
+  const graphVer = params.graphVersion || process.env.META_GRAPH_VERSION || "v21.0";
+  const tok = params.accessToken.trim();
+  if (!tok || !isNumericAssetId(params.igUserId)) {
+    return { ok: false, error: "missing_token_or_non_numeric_ig_id" };
+  }
+  try {
+    const resp = await fetch(
+      `https://graph.facebook.com/${graphVer}/${params.igUserId}?fields=id,username&access_token=${encodeURIComponent(tok)}`
+    );
+    const data = (await resp.json()) as any;
+    if (!resp.ok || !isNumericAssetId(data?.id) || String(data.id) !== params.igUserId) {
+      return { ok: false, error: data?.error?.message || `HTTP ${resp.status}` };
+    }
+    const normExpected = params.expectedUsername.replace(/^@/, "").trim().toLowerCase();
+    const normActual = String(data.username || "").replace(/^@/, "").trim().toLowerCase();
+    if (!normActual || (normExpected && normActual !== normExpected)) {
+      return {
+        ok: false,
+        id: String(data.id),
+        username: data.username,
+        error: `username_mismatch:${normActual || "(empty)"}!=@${normExpected}`,
+      };
+    }
+    return { ok: true, id: String(data.id), username: String(data.username) };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || String(err) };
+  }
 }
 
 export async function inspectMetaAccessToken(params: {
@@ -124,7 +183,7 @@ export async function inspectMetaAccessToken(params: {
   const missing = required.filter((r) => !granted.includes(r));
 
   const accResp = await fetch(
-    `https://graph.facebook.com/${graphVer}/me/accounts?fields=id,name,access_token,tasks,instagram_business_account{id,username}&limit=100&access_token=${encodeURIComponent(token)}`
+    `https://graph.facebook.com/${graphVer}/me/accounts?fields=id,name,access_token,tasks,instagram_business_account{id,username},connected_instagram_account{id,username}&limit=100&access_token=${encodeURIComponent(token)}`
   );
   const accData = (await accResp.json()) as any;
   if (!accResp.ok) {
@@ -139,35 +198,88 @@ export async function inspectMetaAccessToken(params: {
 
   const pages: MetaInspectedPage[] = (Array.isArray(accData?.data) ? accData.data : [])
     .filter((p: any) => isNumericAssetId(p?.id))
-    .map((p: any) => ({
-      id: String(p.id),
-      name: String(p.name || ""),
-      tasks: Array.isArray(p.tasks) ? p.tasks : [],
-      page_access_token: String(p.access_token || ""),
-      instagram_business_account: isNumericAssetId(p?.instagram_business_account?.id)
-        ? {
-            id: String(p.instagram_business_account.id),
-            username: p.instagram_business_account.username,
-          }
-        : null,
-    }));
+    .map((p: any) => {
+      const igObj = isNumericAssetId(p?.instagram_business_account?.id)
+        ? p.instagram_business_account
+        : isNumericAssetId(p?.connected_instagram_account?.id)
+          ? p.connected_instagram_account
+          : null;
+      return {
+        id: String(p.id),
+        name: String(p.name || ""),
+        tasks: Array.isArray(p.tasks) ? p.tasks : [],
+        page_access_token: String(p.access_token || ""),
+        instagram_business_account: igObj
+          ? {
+              id: String(igObj.id),
+              username: igObj.username,
+            }
+          : null,
+      };
+    });
+
+  // Fallback 1: direct per-page IG lookup (long-lived tokens can omit nested IG in /me/accounts)
+  for (const page of pages) {
+    if (page.instagram_business_account) continue;
+    const candidateTokens = [...new Set([token, page.page_access_token].filter(Boolean))];
+    for (const candTok of candidateTokens) {
+      try {
+        const pResp = await fetch(
+          `https://graph.facebook.com/${graphVer}/${page.id}?fields=instagram_business_account{id,username},connected_instagram_account{id,username}&access_token=${encodeURIComponent(candTok)}`
+        );
+        if (!pResp.ok) continue;
+        const pData = (await pResp.json()) as any;
+        const igRaw = isNumericAssetId(pData?.instagram_business_account?.id)
+          ? pData.instagram_business_account
+          : isNumericAssetId(pData?.connected_instagram_account?.id)
+            ? pData.connected_instagram_account
+            : null;
+        if (igRaw) {
+          page.instagram_business_account = {
+            id: String(igRaw.id),
+            username: igRaw.username,
+          };
+          break;
+        }
+      } catch {
+        // continue fallback token
+      }
+    }
+  }
+
+  // Fallback 2: hydrate missing IG username by ID so strict handle identity check has verified username
+  for (const page of pages) {
+    const ig = page.instagram_business_account;
+    if (!ig || !isNumericAssetId(ig.id) || (ig.username && String(ig.username).trim())) continue;
+    const candidateTokens = [...new Set([token, page.page_access_token].filter(Boolean))];
+    for (const candTok of candidateTokens) {
+      try {
+        const igResp = await fetch(
+          `https://graph.facebook.com/${graphVer}/${ig.id}?fields=id,username&access_token=${encodeURIComponent(candTok)}`
+        );
+        if (!igResp.ok) continue;
+        const igData = (await igResp.json()) as any;
+        if (igData?.username) {
+          ig.username = String(igData.username);
+          break;
+        }
+      } catch {
+        // continue fallback token
+      }
+    }
+  }
 
   let debug: MetaInspectResult["debug"] = null;
   let app: MetaInspectResult["app"] = null;
   if (params.appId && params.appSecret) {
     const appTok = `${params.appId}|${params.appSecret}`;
-    const [dbgResp, appResp] = await Promise.all([
-      fetch(
-        `https://graph.facebook.com/${graphVer}/debug_token?input_token=${encodeURIComponent(token)}&access_token=${encodeURIComponent(appTok)}`
-      ).catch(() => null),
+    const [dbgRes, appResp] = await Promise.all([
+      debugMetaToken({ inputToken: token, appId: params.appId, appSecret: params.appSecret, graphVersion: graphVer }),
       fetch(
         `https://graph.facebook.com/${graphVer}/${params.appId}?fields=id,name,category,link&access_token=${encodeURIComponent(appTok)}`
       ).catch(() => null),
     ]);
-    if (dbgResp?.ok) {
-      const dbgJson = (await dbgResp.json()) as any;
-      if (dbgJson?.data) debug = dbgJson.data;
-    }
+    debug = dbgRes;
     if (appResp?.ok) {
       const appJson = (await appResp.json()) as any;
       if (appJson?.id) app = { id: String(appJson.id), name: appJson.name, category: appJson.category, raw: appJson };
