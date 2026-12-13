@@ -20,6 +20,41 @@ def _extract_frame(video_path: Path, t_s: float, size: tuple[int, int]) -> Image
         return Image.open(tf.name).convert("RGB").resize(size, Image.LANCZOS)
 
 
+def _load_clean_cover_bg(job_dir: Path, video_path: Path, t_s: float, size: tuple[int, int]) -> Image.Image:
+    """Loads clean scene hero artwork from job_dir/art/ without burned-in captions or progress bars."""
+    key = "01"
+    job_json = job_dir / "job.json"
+    if job_json.exists():
+        try:
+            data = json.loads(job_json.read_text("utf-8"))
+            scenes = data.get("scenes") or []
+            if scenes and isinstance(scenes[0], dict) and scenes[0].get("image_key"):
+                key = str(scenes[0]["image_key"])
+        except Exception:
+            key = "01"
+
+    art_dir = job_dir / "art"
+    for ext in (".png", ".jpg", ".jpeg", ".webp"):
+        cand = art_dir / f"{key}{ext}"
+        if cand.exists():
+            im = Image.open(cand).convert("RGB")
+            tw, th = size
+            target_ar = tw / th
+            iw, ih = im.size
+            cur_ar = iw / ih
+            if cur_ar > target_ar:
+                crop_w = int(round(ih * target_ar))
+                x0 = max(0, (iw - crop_w) // 2)
+                im = im.crop((x0, 0, x0 + crop_w, ih))
+            elif cur_ar < target_ar:
+                crop_h = int(round(iw / target_ar))
+                y0 = max(0, (ih - crop_h) // 2)
+                im = im.crop((0, y0, iw, y0 + crop_h))
+            return im.resize(size, Image.LANCZOS)
+
+    return _extract_frame(video_path, t_s, size)
+
+
 def _fit_lines(draw: ImageDraw.ImageDraw, lines: list[str], max_w: int, language: str, preset: str, start_sz: int):
     sz = start_sz
     while sz > 44:
@@ -42,7 +77,7 @@ def generate_short_cover(
 ) -> Path:
     """Unified 9:16 Shorts cover generator supporting Latin, Hindi Devanagari, and Malayalam via HarfBuzz/raqm."""
     w, h = 1080, 1920
-    img = _extract_frame(video_path, t_s, (w, h))
+    img = _load_clean_cover_bg(job_dir, video_path, t_s, (w, h))
 
     top, bot = 310, 880
     band = img.crop((0, top, w, bot)).filter(ImageFilter.GaussianBlur(18))

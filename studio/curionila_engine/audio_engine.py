@@ -377,7 +377,7 @@ def master_audio_mix(
         check=True,
     )
 
-    # 4. Two-pass EBU R128 loudnorm targeting -14 LUFS, -1.0 dBTP
+    # 4. Two-pass EBU R128 loudnorm targeting -14 LUFS, -1.8 dBTP (headroom for AAC encoder overshoot)
     pass1 = subprocess.run(
         [
             "ffmpeg",
@@ -385,7 +385,7 @@ def master_audio_mix(
             "-i",
             str(pre_norm),
             "-af",
-            "loudnorm=I=-14:TP=-1.0:LRA=7:print_format=json",
+            "loudnorm=I=-14:TP=-1.8:LRA=7:print_format=json",
             "-f",
             "null",
             "-",
@@ -398,13 +398,13 @@ def master_audio_mix(
     if m:
         stats = json.loads(m.group(0))
         ln_filter = (
-            f"loudnorm=I=-14:TP=-1.0:LRA=7:linear=true:"
+            f"loudnorm=I=-14:TP=-1.8:LRA=7:linear=true:"
             f"measured_I={stats['input_i']}:measured_TP={stats['input_tp']}:"
             f"measured_LRA={stats['input_lra']}:measured_thresh={stats['input_thresh']}:"
             f"offset={stats['target_offset']}"
         )
     else:
-        ln_filter = "loudnorm=I=-14:TP=-1.0:LRA=7"
+        ln_filter = "loudnorm=I=-14:TP=-1.8:LRA=7"
 
     ext = out_audio_path.suffix.lower()
     codec_args = ["-c:a", "pcm_s16le"] if ext == ".wav" else ["-c:a", "aac", "-b:a", "192k"]
