@@ -125,5 +125,22 @@
       "copied creator clips or logos"
     ],
     "require_min_primary_sources": 2
+  },
+  "r2_cleanup": {
+    "enabled": true,
+    "default_mode": "preview",
+    "retention_days_after_final_success": 7,
+    "daily_schedule_utc_cron": "15 3 * * *",
+    "allowed_key_prefixes": ["jobs/", "polls/"],
+    "protected_path_segments": [
+      "/art/",
+      "/sources/",
+      "/originals/",
+      "/raw/",
+      "/scripts/",
+      "/master/",
+      "/audio_tmp/"
+    ],
+    "preserve_publication_history": true
   }
 }

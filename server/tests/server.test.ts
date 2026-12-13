@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { loadConfigs, resolveDefaultDataDir } from "../src/config.js";
+import { getEnvConfig, loadConfigs, resolveDefaultDataDir } from "../src/config.js";
 import { openDatabase, setGlobalPause } from "../src/db/database.js";
 import { buildServer } from "../src/index.js";
 import { approveJobManually, registerAndEvaluateJob } from "../src/services/approvalRamp.js";
@@ -12,6 +12,12 @@ import { formatForYouTube, sanitizeForFacebook } from "../src/services/captionSa
 import { decryptToken } from "../src/services/oauthMonitor.js";
 import { publishFacebookReel, publishInstagramReel, publishThreadsPost } from "../src/services/publishers/meta.js";
 import { runQueueTick } from "../src/services/queueWorker.js";
+import {
+  evaluateR2CleanupPlan,
+  R2StorageClient,
+  runDailyR2CleanupIfDue,
+  runR2Cleanup,
+} from "../src/services/r2Cleanup.js";
 import { validateSlot } from "../src/services/slotGuard.js";
 
 function makeTempEnv() {
@@ -764,6 +770,353 @@ test("Meta/Threads publishers reject non-numeric asset IDs and openDatabase migr
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("R2 cleanup strictly enforces >=7d final confirmation, rejects partial/pending/failed/dry/source/unrelated keys, and preserves DB history", async () => {
+  const { configs, db, dir } = makeTempEnv();
+  const baseUrl = "https://pub-test123.r2.dev";
+  const now = new Date("2026-12-20T12:00:00Z");
+  const eightDaysAgo = new Date(now.getTime() - 8 * 86400 * 1000).toISOString();
+  const sixDaysAgo = new Date(now.getTime() - 6 * 86400 * 1000).toISOString();
+
+  const insertJob = db.prepare(`
+    INSERT INTO jobs (
+      content_id, channel_slug, format, language, title, video_url, cover_url, thumb_b_url, qa_sheets_json,
+      video_sha256, script_sha256, qa_passed, status, created_at, updated_at
+    ) VALUES (?, ?, 'short', 'pt-BR', ?, ?, ?, ?, ?, ?, 'scr1', 1, ?, ?, ?)
+  `);
+  const insertPost = db.prepare(`
+    INSERT INTO scheduled_posts (
+      job_id, content_id, channel_slug, platform, integration_key, publish_at, state, remote_post_id, live_url, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  try {
+    // 1. Eligible job (curionila-brasil intended dest: youtube ONLY) confirmed 8d ago -> ALL keys eligible except shared thumb below!
+    const rOld = insertJob.run(
+      "job-old-confirmed",
+      "curionila-brasil",
+      "Por que capivaras nadam tão bem?",
+      `${baseUrl}/jobs/job-old-confirmed/video.mp4`,
+      `${baseUrl}/jobs/job-old-confirmed/cover.png`,
+      `${baseUrl}/jobs/shared/thumb.png`,
+      JSON.stringify({ sheet: `${baseUrl}/jobs/job-old-confirmed/sheet.png` }),
+      "sha_old",
+      "published",
+      eightDaysAgo,
+      eightDaysAgo
+    );
+    insertPost.run(
+      Number(rOld.lastInsertRowid),
+      "job-old-confirmed",
+      "curionila-brasil",
+      "youtube",
+      "curionila-brasil:youtube",
+      eightDaysAgo,
+      "published",
+      "realYtId123",
+      "https://www.youtube.com/shorts/realYtId123",
+      eightDaysAgo,
+      eightDaysAgo
+    );
+
+    // 2. Job confirmed only 6 days ago -> BLOCKED, and ALSO blocks jobs/shared/thumb.png!
+    const rRecent = insertJob.run(
+      "job-6d-recent",
+      "curionila-brasil",
+      "Por que tucanos têm bico grande?",
+      `${baseUrl}/jobs/job-6d-recent/video.mp4`,
+      `${baseUrl}/jobs/shared/thumb.png`,
+      null,
+      "{}",
+      "sha_6d",
+      "published",
+      eightDaysAgo,
+      sixDaysAgo
+    );
+    insertPost.run(
+      Number(rRecent.lastInsertRowid),
+      "job-6d-recent",
+      "curionila-brasil",
+      "youtube",
+      "curionila-brasil:youtube",
+      eightDaysAgo,
+      "published",
+      "realYtRecent",
+      "https://www.youtube.com/shorts/realYtRecent",
+      eightDaysAgo,
+      sixDaysAgo
+    );
+
+    // 3. Multi-destination job (curionila-pets -> youtube + facebook + tiktok) where YouTube & FB are 8d old, but TikTok is still manual_tiktok -> BLOCKED!
+    const rPartial = insertJob.run(
+      "job-partial-tiktok",
+      "curionila-pets",
+      "¿Por qué tu gato te mira lento?",
+      `${baseUrl}/jobs/job-partial-tiktok/video.mp4`,
+      null,
+      null,
+      "{}",
+      "sha_part",
+      "published",
+      eightDaysAgo,
+      eightDaysAgo
+    );
+    const partialId = Number(rPartial.lastInsertRowid);
+    insertPost.run(partialId, "job-partial-tiktok", "curionila-pets", "youtube", "curionila-pets:youtube", eightDaysAgo, "published", "yt99", "https://www.youtube.com/shorts/yt99", eightDaysAgo, eightDaysAgo);
+    insertPost.run(partialId, "job-partial-tiktok", "curionila-pets", "facebook", "curionila-pets:facebook", eightDaysAgo, "published", "fb99", "https://www.facebook.com/reel/99", eightDaysAgo, eightDaysAgo);
+    insertPost.run(partialId, "job-partial-tiktok", "curionila-pets", "tiktok", "hub:tiktok", eightDaysAgo, "manual_tiktok", null, null, eightDaysAgo, eightDaysAgo);
+
+    // 4. Dry-run mock post from 8d ago -> BLOCKED!
+    const rDry = insertJob.run(
+      "job-dry-mock",
+      "curionila-brasil",
+      "Mock dry video?",
+      `${baseUrl}/jobs/job-dry-mock/video.mp4`,
+      null,
+      null,
+      "{}",
+      "sha_dry",
+      "published",
+      eightDaysAgo,
+      eightDaysAgo
+    );
+    insertPost.run(
+      Number(rDry.lastInsertRowid),
+      "job-dry-mock",
+      "curionila-brasil",
+      "youtube",
+      "curionila-brasil:youtube",
+      eightDaysAgo,
+      "published",
+      "dry_mock111",
+      "https://www.youtube.com/shorts/dry_mock111",
+      eightDaysAgo,
+      eightDaysAgo
+    );
+
+    // 5. Pending review & failed job -> BLOCKED!
+    const rPending = insertJob.run(
+      "job-pending",
+      "curionila-brasil",
+      "Pending video?",
+      `${baseUrl}/jobs/job-pending/video.mp4`,
+      null,
+      null,
+      "{}",
+      "sha_pend",
+      "pending_review",
+      eightDaysAgo,
+      eightDaysAgo
+    );
+    insertPost.run(
+      Number(rPending.lastInsertRowid),
+      "job-pending",
+      "curionila-brasil",
+      "youtube",
+      "curionila-brasil:youtube",
+      eightDaysAgo,
+      "failed",
+      null,
+      null,
+      eightDaysAgo,
+      eightDaysAgo
+    );
+
+    // 6. Poll packs: one complete >= 8d, one missing YouTube
+    db.prepare(`
+      INSERT INTO poll_packs (
+        channel_slug, language, question, options_json, card_image_urls_json, social_visual_url,
+        youtube_community_copy, threads_api_payload_json, threads_post_id, threads_live_url, threads_published_at,
+        youtube_marked_posted, youtube_posted_at, created_at
+      ) VALUES (?, 'es', ?, '[]', ?, ?, 'copy', '{}', '18001', 'https://www.threads.net/@curio3dlab/post/18001', ?, 1, ?, ?)
+    `).run(
+      "curionila-3d",
+      "Old confirmed poll?",
+      JSON.stringify([`${baseUrl}/polls/curionila-3d/w1/card1.png`]),
+      `${baseUrl}/polls/curionila-3d/w1/social.png`,
+      eightDaysAgo,
+      eightDaysAgo,
+      eightDaysAgo
+    );
+    db.prepare(`
+      INSERT INTO poll_packs (
+        channel_slug, language, question, options_json, card_image_urls_json, social_visual_url,
+        youtube_community_copy, threads_api_payload_json, threads_post_id, threads_live_url, threads_published_at,
+        youtube_marked_posted, youtube_posted_at, created_at
+      ) VALUES (?, 'es', ?, '[]', ?, null, 'copy', '{}', '18002', 'https://www.threads.net/@curio3dlab/post/18002', ?, 0, null, ?)
+    `).run(
+      "curionila-3d",
+      "Incomplete poll?",
+      JSON.stringify([`${baseUrl}/polls/curionila-3d/w2/card1.png`]),
+      eightDaysAgo,
+      eightDaysAgo
+    );
+
+    const bucketObjects = [
+      { key: "checks/r2-connection-test.txt", size: 45, lastModified: eightDaysAgo },
+      { key: "backups/manual-export.json", size: 999, lastModified: eightDaysAgo },
+      { key: "jobs/job-old-confirmed/art/scene1.png", size: 5000, lastModified: eightDaysAgo },
+      { key: "jobs/job-old-confirmed/raw/source.mov", size: 8000, lastModified: eightDaysAgo },
+      { key: "jobs/external-untracked/video.mp4", size: 7000, lastModified: eightDaysAgo },
+      { key: "jobs/job-old-confirmed/video.mp4", size: 12000, lastModified: eightDaysAgo },
+      { key: "jobs/job-old-confirmed/cover.png", size: 1500, lastModified: eightDaysAgo },
+      { key: "jobs/job-old-confirmed/sheet.png", size: 2500, lastModified: eightDaysAgo },
+      { key: "jobs/shared/thumb.png", size: 3000, lastModified: eightDaysAgo },
+      { key: "jobs/job-6d-recent/video.mp4", size: 4000, lastModified: sixDaysAgo },
+      { key: "jobs/job-partial-tiktok/video.mp4", size: 4100, lastModified: eightDaysAgo },
+      { key: "jobs/job-dry-mock/video.mp4", size: 4200, lastModified: eightDaysAgo },
+      { key: "jobs/job-pending/video.mp4", size: 4300, lastModified: eightDaysAgo },
+      { key: "polls/curionila-3d/w1/card1.png", size: 1000, lastModified: eightDaysAgo },
+      { key: "polls/curionila-3d/w1/social.png", size: 1200, lastModified: eightDaysAgo },
+      { key: "polls/curionila-3d/w2/card1.png", size: 1100, lastModified: eightDaysAgo },
+    ];
+
+    const deletedBatches: string[][] = [];
+    const mockClient: R2StorageClient = {
+      async listObjects() {
+        return bucketObjects;
+      },
+      async deleteObjects(keys) {
+        deletedBatches.push([...keys]);
+        return { deleted: keys, errors: [] };
+      },
+    };
+
+    const baseEnv = {
+      ...getEnvConfig(),
+      dryRun: true,
+      r2CleanupMode: "preview" as const,
+      r2CleanupRetentionDays: 7,
+      r2BucketName: "curionila-media",
+      r2PublicBaseUrl: baseUrl,
+      r2EndpointUrl: "https://e1.r2.cloudflarestorage.com",
+      r2AccessKeyId: "secret-key-id",
+      r2SecretAccessKey: "secret-key-val",
+    };
+
+    const plan = await evaluateR2CleanupPlan(db, configs, baseEnv, { now, storageClient: mockClient });
+    const eligibleKeys = plan.eligible_objects.map((o) => o.key).sort();
+    assert.deepEqual(eligibleKeys, [
+      "jobs/job-old-confirmed/cover.png",
+      "jobs/job-old-confirmed/sheet.png",
+      "jobs/job-old-confirmed/video.mp4",
+      "polls/curionila-3d/w1/card1.png",
+      "polls/curionila-3d/w1/social.png",
+    ]);
+    assert.equal(plan.eligible_total_bytes, 12000 + 1500 + 2500 + 1000 + 1200);
+    assert.equal(plan.preserved_summary.unrelated, 2); // checks/..., backups/...
+    assert.equal(plan.preserved_summary.source_asset, 2); // art/, raw/
+    assert.equal(plan.preserved_summary.untracked, 1); // external-untracked
+    assert.equal(plan.preserved_summary.active_or_recent, 6); // shared, 6d, partial, dry, pending, w2
+
+    // Even if execute=true is requested while DRY_RUN=true or mode=preview, zero deletions occur!
+    const blockedRun = await runR2Cleanup(db, configs, baseEnv, {
+      now,
+      execute: true,
+      confirmPermanentDelete: true,
+      storageClient: mockClient,
+    });
+    assert.equal(blockedRun.executed, false);
+    assert.equal(blockedRun.deleted_count, 0);
+    assert.equal(deletedBatches.length, 0);
+
+    // Only when DRY_RUN=false, mode="delete", and explicit confirmation are ALL set does deletion run:
+    const liveDelRun = await runR2Cleanup(
+      db,
+      configs,
+      { ...baseEnv, dryRun: false, r2CleanupMode: "delete" },
+      { now, execute: true, confirmPermanentDelete: true, storageClient: mockClient }
+    );
+    assert.equal(liveDelRun.executed, true);
+    assert.equal(liveDelRun.deleted_count, 5);
+    assert.equal(deletedBatches[0].sort().join(","), eligibleKeys.join(","));
+
+    // Verify zero publication history rows were deleted and zero secrets leaked into audit/settings
+    assert.equal((db.prepare(`SELECT COUNT(*) as c FROM jobs`).get() as { c: number }).c, 5);
+    assert.equal((db.prepare(`SELECT COUNT(*) as c FROM scheduled_posts`).get() as { c: number }).c, 7);
+    assert.equal((db.prepare(`SELECT COUNT(*) as c FROM poll_packs`).get() as { c: number }).c, 2);
+    const auditJson = JSON.stringify(db.prepare(`SELECT * FROM approval_audit`).all());
+    assert.equal(auditJson.includes("secret-key"), false);
+  } finally {
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("R2 cleanup daily scheduler runs once per UTC day and /api/storage/r2-cleanup/execute blocks by default", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "curionila-r2api-"));
+  let listCalls = 0;
+  const mockClient: R2StorageClient = {
+    async listObjects() {
+      listCalls++;
+      return [{ key: "checks/r2-connection-test.txt", size: 45, lastModified: "2026-12-13T02:23:52.000Z" }];
+    },
+    async deleteObjects() {
+      throw new Error("deleteObjects must never be called in preview mode");
+    },
+  };
+
+  const { app, db, configs, env } = buildServer({
+    dbPath: path.join(dir, "r2.sqlite"),
+    mediaDir: path.join(dir, "media"),
+    dryRun: true,
+    enableCron: false,
+    studioApiSecret: "r2-sec",
+    r2CleanupMode: "preview",
+    r2PublicBaseUrl: "https://pub-test.r2.dev",
+    r2StorageClient: mockClient,
+  });
+
+  try {
+    // First /api/cron/tick triggers daily preview cleanup once
+    const tick1 = await app.inject({
+      method: "GET",
+      url: "/api/cron/tick?key=r2-sec",
+    });
+    assert.equal(tick1.statusCode, 200);
+    const b1 = tick1.json();
+    assert.equal(b1.r2_cleanup.ran, true);
+    assert.equal(b1.r2_cleanup.result.executed, false);
+    assert.equal(b1.r2_cleanup.result.plan.preserved_summary.unrelated, 1);
+    assert.equal(listCalls, 1);
+
+    // Second tick same UTC day skips redundant listing
+    const tick2 = await app.inject({
+      method: "GET",
+      url: "/api/cron/tick?key=r2-sec",
+    });
+    assert.equal(tick2.statusCode, 200);
+    assert.equal(tick2.json().r2_cleanup.skipped, true);
+    assert.equal(listCalls, 1);
+
+    // Next UTC day runs again cleanly
+    const tomorrow = new Date(Date.now() + 86400 * 1000);
+    const nextRun = await runDailyR2CleanupIfDue(db, configs, env, { now: tomorrow, storageClient: mockClient });
+    assert.equal(nextRun.ran, true);
+    assert.equal(listCalls, 2);
+
+    // /api/storage/r2-cleanup/execute MUST reject with 403 while preview-only
+    const execBlock = await app.inject({
+      method: "POST",
+      url: "/api/storage/r2-cleanup/execute",
+      headers: { "x-studio-secret": "r2-sec" },
+      payload: { confirm_permanent_delete: true },
+    });
+    assert.equal(execBlock.statusCode, 403);
+
+    const statusRes = await app.inject({
+      method: "GET",
+      url: "/api/storage/r2-cleanup/status",
+      headers: { "x-studio-secret": "r2-sec" },
+    });
+    assert.equal(statusRes.statusCode, 200);
+    assert.equal(statusRes.json().mode, "preview");
+  } finally {
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 
 
 

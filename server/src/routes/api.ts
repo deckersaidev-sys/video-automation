@@ -17,6 +17,12 @@ import {
   publishThreadsPost,
 } from "../services/publishers/meta.js";
 import { runQueueTick } from "../services/queueWorker.js";
+import {
+  getR2CleanupStatus,
+  R2StorageClient,
+  runDailyR2CleanupIfDue,
+  runR2Cleanup,
+} from "../services/r2Cleanup.js";
 import { findNextLegalSlot, validateSlot } from "../services/slotGuard.js";
 
 const JobInputSchema = z.object({
@@ -52,7 +58,8 @@ export function registerApiRoutes(
   app: FastifyInstance,
   db: AppDb,
   configs: AppConfigs,
-  env: EnvConfig
+  env: EnvConfig,
+  options: { r2StorageClient?: R2StorageClient | null } = {}
 ): void {
   // Timing-safe shared secret guard across /api routes when STUDIO_API_SECRET is configured
   app.addHook("onRequest", async (req, reply) => {
@@ -870,18 +877,21 @@ export function registerApiRoutes(
       jobIdStr: `poll_${id}`,
     });
     if (!pub.ok) return reply.code(400).send({ error: pub.error });
-    db.prepare(`UPDATE poll_packs SET threads_post_id = ?, threads_live_url = ? WHERE id = ?`).run(
+    const nowIso = new Date().toISOString();
+    db.prepare(`UPDATE poll_packs SET threads_post_id = ?, threads_live_url = ?, threads_published_at = ? WHERE id = ?`).run(
       pub.remotePostId || null,
       pub.liveUrl || null,
+      nowIso,
       id
     );
-    return { ok: true, threads_live_url: pub.liveUrl };
+    return { ok: true, threads_live_url: pub.liveUrl, threads_published_at: nowIso };
   });
 
   app.post("/api/polls/:id/mark-youtube", async (req) => {
     const id = Number((req.params as { id: string }).id);
-    db.prepare(`UPDATE poll_packs SET youtube_marked_posted = 1 WHERE id = ?`).run(id);
-    return { ok: true };
+    const nowIso = new Date().toISOString();
+    db.prepare(`UPDATE poll_packs SET youtube_marked_posted = 1, youtube_posted_at = ? WHERE id = ?`).run(nowIso, id);
+    return { ok: true, youtube_posted_at: nowIso };
   });
 
   app.get("/api/comments", async () => {
@@ -996,9 +1006,52 @@ export function registerApiRoutes(
       webhookUrl: env.alertWebhookUrl,
       dryRun: env.dryRun,
     });
-    return { ok: true, queue, oauth, now: new Date().toISOString() };
+    const r2_cleanup = await runDailyR2CleanupIfDue(db, configs, env, {
+      storageClient: options.r2StorageClient,
+    });
+    return { ok: true, queue, oauth, r2_cleanup, now: new Date().toISOString() };
   };
 
   app.get("/api/cron/tick", handleCronTick);
   app.post("/api/cron/tick", handleCronTick);
+
+  app.get("/api/storage/r2-cleanup/status", async () => {
+    return getR2CleanupStatus(db, env);
+  });
+
+  app.post("/api/storage/r2-cleanup/preview", async () => {
+    return runR2Cleanup(db, configs, env, {
+      execute: false,
+      confirmPermanentDelete: false,
+      storageClient: options.r2StorageClient,
+    });
+  });
+
+  app.post("/api/storage/r2-cleanup/execute", async (req, reply) => {
+    const body = z
+      .object({
+        confirm_permanent_delete: z.boolean().default(false),
+      })
+      .parse(req.body || {});
+
+    if (env.dryRun || env.r2CleanupMode !== "delete" || body.confirm_permanent_delete !== true) {
+      return reply.code(403).send({
+        error:
+          "Permanent R2 deletion is disabled (requires DRY_RUN=false, R2_CLEANUP_MODE=delete, and confirm_permanent_delete=true).",
+        mode: env.r2CleanupMode,
+        dry_run: env.dryRun,
+      });
+    }
+
+    const res = await runR2Cleanup(db, configs, env, {
+      execute: true,
+      confirmPermanentDelete: true,
+      storageClient: options.r2StorageClient,
+    });
+    if (!res.executed && res.blocked_reason) {
+      return reply.code(403).send({ error: res.blocked_reason, ...res });
+    }
+    return res;
+  });
 }
+

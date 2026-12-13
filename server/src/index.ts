@@ -10,11 +10,22 @@ import { openDatabase } from "./db/database.js";
 import { registerApiRoutes } from "./routes/api.js";
 import { checkAndRefreshTokens } from "./services/oauthMonitor.js";
 import { runQueueTick } from "./services/queueWorker.js";
+import { R2StorageClient, runDailyR2CleanupIfDue } from "./services/r2Cleanup.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export function buildServer(
-  overrides: { dbPath?: string; mediaDir?: string; dryRun?: boolean; enableCron?: boolean; studioApiSecret?: string; tokenEncryptionKey?: string } = {}
+  overrides: {
+    dbPath?: string;
+    mediaDir?: string;
+    dryRun?: boolean;
+    enableCron?: boolean;
+    studioApiSecret?: string;
+    tokenEncryptionKey?: string;
+    r2CleanupMode?: "preview" | "delete";
+    r2PublicBaseUrl?: string;
+    r2StorageClient?: R2StorageClient | null;
+  } = {}
 ) {
   const configs = loadConfigs();
   const baseEnv = getEnvConfig();
@@ -25,6 +36,8 @@ export function buildServer(
     dryRun: overrides.dryRun ?? baseEnv.dryRun,
     studioApiSecret: overrides.studioApiSecret ?? baseEnv.studioApiSecret,
     tokenEncryptionKey: overrides.tokenEncryptionKey ?? baseEnv.tokenEncryptionKey,
+    r2CleanupMode: overrides.r2CleanupMode ?? baseEnv.r2CleanupMode,
+    r2PublicBaseUrl: overrides.r2PublicBaseUrl ?? baseEnv.r2PublicBaseUrl,
   };
 
   fs.mkdirSync(env.mediaDir, { recursive: true });
@@ -48,7 +61,7 @@ export function buildServer(
     prefix: "/",
   });
 
-  registerApiRoutes(app, db, configs, env);
+  registerApiRoutes(app, db, configs, env, { r2StorageClient: overrides.r2StorageClient });
 
   const tasks: cron.ScheduledTask[] = [];
   const enableCron = overrides.enableCron ?? env.enableInternalCron;
@@ -69,6 +82,13 @@ export function buildServer(
           encryptionKey: env.tokenEncryptionKey,
           webhookUrl: env.alertWebhookUrl,
           dryRun: env.dryRun,
+        });
+      })
+    );
+    tasks.push(
+      cron.schedule("15 3 * * *", () => {
+        void runDailyR2CleanupIfDue(db, configs, env, {
+          storageClient: overrides.r2StorageClient,
         });
       })
     );

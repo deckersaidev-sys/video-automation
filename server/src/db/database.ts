@@ -177,7 +177,9 @@ export function openDatabase(dbPath: string, configs: AppConfigs): AppDb {
       threads_api_payload_json TEXT NOT NULL,
       threads_post_id TEXT,
       threads_live_url TEXT,
+      threads_published_at TEXT,
       youtube_marked_posted INTEGER NOT NULL DEFAULT 0,
+      youtube_posted_at TEXT,
       created_at TEXT NOT NULL
     );
 
@@ -213,6 +215,15 @@ export function openDatabase(dbPath: string, configs: AppConfigs): AppDb {
   }
   if (!oauthColSet.has("remote_account_name")) {
     db.exec(`ALTER TABLE oauth_tokens ADD COLUMN remote_account_name TEXT NOT NULL DEFAULT '';`);
+  }
+
+  const pollCols = db.prepare(`PRAGMA table_info(poll_packs)`).all() as Array<{ name: string }>;
+  const pollColSet = new Set(pollCols.map((c) => c.name));
+  if (!pollColSet.has("threads_published_at")) {
+    db.exec(`ALTER TABLE poll_packs ADD COLUMN threads_published_at TEXT;`);
+  }
+  if (!pollColSet.has("youtube_posted_at")) {
+    db.exec(`ALTER TABLE poll_packs ADD COLUMN youtube_posted_at TEXT;`);
   }
 
   const now = new Date().toISOString();

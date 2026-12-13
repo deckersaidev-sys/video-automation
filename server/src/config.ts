@@ -136,10 +136,19 @@ export interface EnvConfig {
   tokenEncryptionKey: string;
   alertWebhookUrl: string;
   publicBaseUrl: string;
+  r2EndpointUrl: string;
+  r2BucketName: string;
+  r2PublicBaseUrl: string;
+  r2LegacyPublicBaseUrls: string[];
+  r2AccessKeyId: string;
+  r2SecretAccessKey: string;
+  r2CleanupMode: "preview" | "delete";
+  r2CleanupRetentionDays: number;
 }
 
 export function getEnvConfig(): EnvConfig {
   const defaultDataDir = resolveDefaultDataDir(PROJECT_ROOT);
+  const parsedRetention = Number(process.env.R2_CLEANUP_RETENTION_DAYS || 7);
   return {
     port: Number(process.env.PORT || 4007),
     host: process.env.HOST || "0.0.0.0",
@@ -151,5 +160,16 @@ export function getEnvConfig(): EnvConfig {
     tokenEncryptionKey: process.env.TOKEN_ENCRYPTION_KEY || "",
     alertWebhookUrl: process.env.ALERT_WEBHOOK_URL || "",
     publicBaseUrl: process.env.PUBLIC_BASE_URL || "http://localhost:4007",
+    r2EndpointUrl: (process.env.R2_ENDPOINT_URL || "").trim(),
+    r2BucketName: (process.env.R2_BUCKET_NAME || "curionila-media").trim(),
+    r2PublicBaseUrl: (process.env.R2_PUBLIC_BASE_URL || "").trim().replace(/\/+$/, ""),
+    r2LegacyPublicBaseUrls: (process.env.R2_LEGACY_PUBLIC_BASE_URLS || "")
+      .split(",")
+      .map((s) => s.trim().replace(/\/+$/, ""))
+      .filter(Boolean),
+    r2AccessKeyId: (process.env.R2_ACCESS_KEY_ID || "").trim(),
+    r2SecretAccessKey: (process.env.R2_SECRET_ACCESS_KEY || "").trim(),
+    r2CleanupMode: process.env.R2_CLEANUP_MODE === "delete" ? "delete" : "preview",
+    r2CleanupRetentionDays: Number.isFinite(parsedRetention) && parsedRetention >= 7 ? parsedRetention : 7,
   };
 }
