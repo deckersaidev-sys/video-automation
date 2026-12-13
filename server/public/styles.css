@@ -143,9 +143,9 @@ p {
 
 .summary-strip {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 12px;
-  margin-bottom: 22px;
+  margin-bottom: 14px;
 }
 
 .stat-cell {
@@ -169,6 +169,26 @@ p {
   margin-top: 4px;
   font-size: 1.55rem;
   font-weight: 700;
+}
+
+.stat-sub {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.stat-sub-ok {
+  color: var(--green);
+}
+
+.stat-sub-warn {
+  color: var(--amber);
+}
+
+.stat-sub-bad {
+  color: var(--red);
 }
 
 .tab-panel {
@@ -482,6 +502,136 @@ th {
   font-size: 0.88rem;
   font-weight: 600;
   z-index: 50;
+}
+
+.btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.btn-compact {
+  padding: 5px 11px;
+  font-size: 0.8rem;
+}
+
+.r2-quota-card {
+  padding: 13px 16px;
+  margin-bottom: 20px;
+}
+
+.r2-quota-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.r2-quota-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.r2-quota-heading {
+  font-size: 0.92rem;
+}
+
+.r2-bucket-chip {
+  font-size: 0.78rem;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.r2-quota-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.r2-checked-text {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.r2-meter-wrap {
+  margin: 10px 0 8px;
+}
+
+.r2-meter-track {
+  position: relative;
+  height: 10px;
+  border-radius: 99px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.r2-meter-fill {
+  height: 100%;
+  border-radius: 99px;
+  transition: width 0.25s ease;
+}
+
+.r2-fill-ok {
+  background: var(--green);
+}
+
+.r2-fill-warn {
+  background: var(--amber);
+}
+
+.r2-fill-bad {
+  background: var(--red);
+}
+
+.r2-meter-marker {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  pointer-events: none;
+}
+
+.r2-marker-warn {
+  background: rgba(156, 91, 0, 0.55);
+}
+
+.r2-marker-cap {
+  background: rgba(178, 52, 40, 0.7);
+}
+
+.r2-quota-meta {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+.r2-quota-meta strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.r2-quota-error {
+  margin-top: 8px;
+  font-size: 0.82rem;
+  color: var(--red);
+  background: var(--red-soft);
+  border: 1px solid #e5b7b1;
+  border-radius: 6px;
+  padding: 6px 10px;
+}
+
+@media (max-width: 1120px) {
+  .summary-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 
 @media (max-width: 980px) {

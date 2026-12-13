@@ -9,7 +9,12 @@ const state = {
   tiktok: [],
   comments: [],
   trends: [],
+  r2Status: null,
+  r2Loading: false,
+  r2Error: "",
 };
+
+let autoR2ScanAttempted = false;
 
 function esc(str) {
   return String(str ?? "")
@@ -126,6 +131,224 @@ function renderTopStatus() {
     0
   );
   document.getElementById("stat-oauth").textContent = String(oauthAlerts);
+}
+
+function formatBytesSi(bytes) {
+  const n = Math.max(0, Number(bytes || 0));
+  if (n >= 1e9) return `${(n / 1e9).toFixed(2)} GB`;
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1)} MB`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(1)} KB`;
+  return `${Math.round(n)} B`;
+}
+
+function formatGbLimit(bytes) {
+  return `${(Number(bytes || 0) / 1e9).toFixed(1)} GB`;
+}
+
+function formatUtcShort(iso) {
+  return iso ? `${String(iso).slice(0, 16).replace("T", " ")}Z` : "—";
+}
+
+function renderR2Quota() {
+  const statVal = document.getElementById("stat-r2-quota");
+  const statSub = document.getElementById("stat-r2-sub");
+  const bucketEl = document.getElementById("r2-bucket-name");
+  const statusBadge = document.getElementById("r2-status-badge");
+  const modeBadge = document.getElementById("r2-mode-badge");
+  const checkedEl = document.getElementById("r2-last-checked");
+  const refreshBtn = document.getElementById("r2-refresh-btn");
+  const trackEl = document.getElementById("r2-meter-track");
+  const fillEl = document.getElementById("r2-meter-fill");
+  const warnMarker = document.getElementById("r2-marker-warn");
+  const capMarker = document.getElementById("r2-marker-cap");
+  const metaEl = document.getElementById("r2-quota-meta");
+  const errEl = document.getElementById("r2-quota-error");
+  if (!statVal || !metaEl || !fillEl) return;
+
+  const s = state.r2Status;
+  const plan = s?.last_report?.plan || null;
+  const limits = plan?.free_tier_budget || s?.free_tier_limits || {
+    storage_free_limit_bytes: 10_000_000_000,
+    storage_warn_bytes: 7_000_000_000,
+    storage_hard_cap_bytes: 8_500_000_000,
+  };
+  const freeLimit = Number(limits.storage_free_limit_bytes || 10_000_000_000);
+  const warnLimit = Number(limits.storage_warn_bytes || 7_000_000_000);
+  const hardCap = Number(limits.storage_hard_cap_bytes || 8_500_000_000);
+
+  const warnPct = freeLimit > 0 ? Math.min(100, Math.max(0, (warnLimit / freeLimit) * 100)) : 70;
+  const capPct = freeLimit > 0 ? Math.min(100, Math.max(0, (hardCap / freeLimit) * 100)) : 85;
+  if (warnMarker) {
+    warnMarker.style.left = `${warnPct}%`;
+    warnMarker.title = `Warning threshold (${formatGbLimit(warnLimit)})`;
+  }
+  if (capMarker) {
+    capMarker.style.left = `${capPct}%`;
+    capMarker.title = `Hard cap threshold (${formatGbLimit(hardCap)})`;
+  }
+
+  if (bucketEl) {
+    bucketEl.textContent = s?.bucket || "curionila-media";
+  }
+  if (modeBadge) {
+    if (!s) {
+      modeBadge.textContent = "Preview Only";
+      modeBadge.className = "status-tag";
+    } else if (s.mode === "delete") {
+      modeBadge.textContent = "Cleanup: Delete Mode";
+      modeBadge.className = "status-tag status-warn";
+    } else {
+      modeBadge.textContent = "Preview Only · Read-Only";
+      modeBadge.className = "status-tag";
+    }
+  }
+
+  if (errEl) {
+    if (state.r2Error) {
+      errEl.hidden = false;
+      errEl.textContent = state.r2Error;
+    } else {
+      errEl.hidden = true;
+      errEl.textContent = "";
+    }
+  }
+
+  if (refreshBtn) {
+    refreshBtn.disabled = Boolean(state.r2Loading || !s || !s.r2_configured);
+    refreshBtn.textContent = state.r2Loading ? "Scanning R2..." : "Refresh Live R2 Quota";
+  }
+
+  if (!s) {
+    statVal.textContent = "Unavailable";
+    statSub.textContent = "Server update needed";
+    statSub.className = "stat-sub";
+    statusBadge.textContent = "Status Unavailable";
+    statusBadge.className = "status-tag";
+    checkedEl.textContent = "Not synced";
+    trackEl.setAttribute("aria-valuenow", "0");
+    fillEl.style.width = "0%";
+    fillEl.style.minWidth = "0";
+    fillEl.className = "r2-meter-fill r2-fill-ok";
+    metaEl.innerHTML = "<span>Waiting for updated R2 storage status endpoint.</span>";
+    return;
+  }
+
+  if (!s.r2_configured) {
+    statVal.textContent = "Not set";
+    statSub.textContent = "Local media mode";
+    statSub.className = "stat-sub";
+    statusBadge.textContent = "R2 Not Configured";
+    statusBadge.className = "status-tag";
+    checkedEl.textContent = "Local storage";
+    trackEl.setAttribute("aria-valuenow", "0");
+    fillEl.style.width = "0%";
+    fillEl.style.minWidth = "0";
+    fillEl.className = "r2-meter-fill r2-fill-ok";
+    metaEl.innerHTML =
+      `<span>R2 credentials are not configured on this runtime.</span>` +
+      `<span>Free-tier thresholds: <strong>${esc(formatGbLimit(freeLimit))}</strong> (Warn ${esc(formatGbLimit(warnLimit))} · Cap ${esc(formatGbLimit(hardCap))})</span>`;
+    return;
+  }
+
+  if (!plan?.r2_live_listed) {
+    statVal.textContent = state.r2Loading ? "Scanning..." : "Not scanned";
+    statSub.textContent = `0% of ${formatGbLimit(freeLimit)}`;
+    statSub.className = "stat-sub";
+    statusBadge.textContent = state.r2Loading ? "Scanning..." : "Pending Scan";
+    statusBadge.className = "status-tag status-warn";
+    checkedEl.textContent = s.last_run_at ? `Last DB check ${formatUtcShort(s.last_run_at)}` : "Not scanned yet";
+    trackEl.setAttribute("aria-valuenow", "0");
+    fillEl.style.width = "0%";
+    fillEl.style.minWidth = "0";
+    fillEl.className = "r2-meter-fill r2-fill-ok";
+    metaEl.innerHTML =
+      `<span>Free Tier: <strong>${esc(formatGbLimit(freeLimit))}</strong></span>` +
+      `<span>Warn: <strong>${esc(formatGbLimit(warnLimit))}</strong></span>` +
+      `<span>Hard Cap: <strong>${esc(formatGbLimit(hardCap))}</strong></span>` +
+      `<span>Click <strong>Refresh Live R2 Quota</strong> to inspect live bucket usage.</span>`;
+    return;
+  }
+
+  const budget = plan.free_tier_budget || limits;
+  const usedBytes = Number(budget.current_bytes ?? plan.total_bucket_bytes ?? 0);
+  const pct = freeLimit > 0 ? (usedBytes / freeLimit) * 100 : 0;
+  const pctLabel =
+    usedBytes > 0 && pct < 0.1
+      ? "<0.1%"
+      : `${(pct < 10 ? pct.toFixed(2) : pct.toFixed(1))}%`;
+  const barPct = Math.min(100, Math.max(0, pct));
+  const objs = Number(plan.total_bucket_objects || 0);
+  const headroomBytes = Number(budget.remaining_before_hard_cap_bytes ?? Math.max(0, hardCap - usedBytes));
+  const reclaimCount = Number(plan.eligible_count || 0);
+  const reclaimBytes = Number(budget.reclaimable_bytes ?? plan.eligible_total_bytes ?? 0);
+  const retentionDays = Number(s.retention_days ?? plan.retention_days ?? 7);
+
+  let badgeText = "Healthy";
+  let badgeCls = "status-ok";
+  let fillCls = "r2-fill-ok";
+  let subCls = "stat-sub-ok";
+  if (budget.status === "hard_cap_reached") {
+    badgeText = "Hard Cap Reached";
+    badgeCls = "status-bad";
+    fillCls = "r2-fill-bad";
+    subCls = "stat-sub-bad";
+  } else if (budget.status === "warning") {
+    badgeText = "Approaching Limit";
+    badgeCls = "status-warn";
+    fillCls = "r2-fill-warn";
+    subCls = "stat-sub-warn";
+  }
+
+  statVal.textContent = formatBytesSi(usedBytes);
+  statSub.textContent = `${pctLabel} of ${formatGbLimit(freeLimit)}`;
+  statSub.className = `stat-sub ${subCls}`;
+  statusBadge.textContent = badgeText;
+  statusBadge.className = `status-tag ${badgeCls}`;
+  checkedEl.textContent = `Checked ${formatUtcShort(s.last_run_at || plan.now)}`;
+
+  trackEl.setAttribute("aria-valuenow", String(Math.round(barPct)));
+  fillEl.style.width = `${barPct}%`;
+  fillEl.style.minWidth = usedBytes > 0 ? "4px" : "0";
+  fillEl.className = `r2-meter-fill ${fillCls}`;
+
+  metaEl.innerHTML = [
+    `<span>Used: <strong>${esc(formatBytesSi(usedBytes))}</strong> / ${esc(formatGbLimit(freeLimit))} (${esc(pctLabel)})</span>`,
+    `<span>Objects: <strong>${objs}</strong></span>`,
+    `<span>Headroom to hard cap: <strong>${esc(formatBytesSi(headroomBytes))}</strong></span>`,
+    `<span>Reclaimable (&ge;${retentionDays}d verified): <strong>${reclaimCount} objs (${esc(formatBytesSi(reclaimBytes))})</strong></span>`,
+    `<span>Thresholds: <strong>Warn ${esc(formatGbLimit(warnLimit))} · Cap ${esc(formatGbLimit(hardCap))}</strong></span>`,
+  ].join("");
+}
+
+async function refreshLiveR2Quota({ silent = false } = {}) {
+  if (state.r2Loading) return;
+  state.r2Loading = true;
+  state.r2Error = "";
+  renderR2Quota();
+
+  try {
+    const status = await api("/api/storage/r2-cleanup/status?live=1", { cache: "no-store" });
+    const plan = status?.last_report?.plan;
+    state.r2Status = {
+      ...status,
+      r2_configured: Boolean(status?.r2_configured || plan?.r2_configured),
+    };
+
+    if (!silent && plan?.r2_live_listed) {
+      const used = Number(plan.total_bucket_bytes || 0);
+      const limit = Number(plan.free_tier_budget?.storage_free_limit_bytes || 10_000_000_000);
+      const objs = Number(plan.total_bucket_objects || 0);
+      toast(`R2 quota synced: ${formatBytesSi(used)} / ${formatGbLimit(limit)} (${objs} objects)`);
+    }
+  } catch (err) {
+    state.r2Error = err?.message || "Failed to scan R2 storage";
+    if (!silent) {
+      toast(state.r2Error);
+    }
+  } finally {
+    state.r2Loading = false;
+    renderR2Quota();
+  }
 }
 
 function renderJobs() {
@@ -564,18 +787,23 @@ function populateSelects() {
 }
 
 async function refreshAll() {
-  const [health, chData, jobs, calendar, experiments, growth, polls, tiktok, comments, trends] = await Promise.all([
-    api("/api/health"),
-    api("/api/channels"),
-    api("/api/jobs"),
-    api("/api/calendar"),
-    api("/api/experiments"),
-    api("/api/growth"),
-    api("/api/polls"),
-    api("/api/tiktok/queue"),
-    api("/api/comments"),
-    api("/api/trends"),
-  ]);
+  const [health, chData, jobs, calendar, experiments, growth, polls, tiktok, comments, trends, r2Status] =
+    await Promise.all([
+      api("/api/health"),
+      api("/api/channels"),
+      api("/api/jobs"),
+      api("/api/calendar"),
+      api("/api/experiments"),
+      api("/api/growth"),
+      api("/api/polls"),
+      api("/api/tiktok/queue"),
+      api("/api/comments"),
+      api("/api/trends"),
+      api("/api/storage/r2-cleanup/status", { cache: "no-store" }).catch((err) => {
+        if (String(err?.message || "").includes("locked")) throw err;
+        return null;
+      }),
+    ]);
   state.health = health;
   state.channels = chData.channels || [];
   state.jobs = jobs;
@@ -586,8 +814,10 @@ async function refreshAll() {
   state.tiktok = tiktok;
   state.comments = comments;
   state.trends = trends;
+  state.r2Status = r2Status;
 
   renderTopStatus();
+  renderR2Quota();
   populateSelects();
   renderJobs();
   renderCalendar();
@@ -595,12 +825,20 @@ async function refreshAll() {
   renderPollsAndTikTok();
   renderComments();
   renderChannels();
+
+  if (!autoR2ScanAttempted && state.r2Status?.r2_configured && !state.r2Status?.last_report?.plan?.r2_live_listed) {
+    autoR2ScanAttempted = true;
+    void refreshLiveR2Quota({ silent: true });
+  }
 }
 
 document.addEventListener("DOMContentLoaded", () => {
   setupTabs();
   document.getElementById("modal-close").addEventListener("click", () => document.getElementById("sheet-modal").close());
   document.getElementById("filter-job-status").addEventListener("change", renderJobs);
+  document.getElementById("r2-refresh-btn")?.addEventListener("click", () => {
+    void refreshLiveR2Quota({ silent: false });
+  });
 
   document.getElementById("auth-form").addEventListener("submit", async (e) => {
     e.preventDefault();

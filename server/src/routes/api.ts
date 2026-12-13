@@ -1180,16 +1180,39 @@ export function registerApiRoutes(
   app.get("/api/cron/tick", handleCronTick);
   app.post("/api/cron/tick", handleCronTick);
 
-  app.get("/api/storage/r2-cleanup/status", async () => {
+  app.get("/api/storage/r2-cleanup/status", async (req, reply) => {
+    const q = (req.query || {}) as { live?: string };
+    const wantLive = q.live === "1" || q.live === "true";
+    if (wantLive) {
+      try {
+        await runR2Cleanup(db, configs, env, {
+          execute: false,
+          confirmPermanentDelete: false,
+          storageClient: options.r2StorageClient,
+        });
+      } catch (err: any) {
+        const name = typeof err?.name === "string" && err.name ? `${err.name}: ` : "";
+        const rawMsg = typeof err?.message === "string" ? err.message : String(err || "Unknown error");
+        const safeMsg = `${name}${rawMsg}`.replace(/\s+/g, " ").slice(0, 200);
+        return reply.code(502).send({ error: `R2 live preview failed: ${safeMsg}` });
+      }
+    }
     return getR2CleanupStatus(db, env);
   });
 
-  app.post("/api/storage/r2-cleanup/preview", async () => {
-    return runR2Cleanup(db, configs, env, {
-      execute: false,
-      confirmPermanentDelete: false,
-      storageClient: options.r2StorageClient,
-    });
+  app.post("/api/storage/r2-cleanup/preview", async (_req, reply) => {
+    try {
+      return await runR2Cleanup(db, configs, env, {
+        execute: false,
+        confirmPermanentDelete: false,
+        storageClient: options.r2StorageClient,
+      });
+    } catch (err: any) {
+      const name = typeof err?.name === "string" && err.name ? `${err.name}: ` : "";
+      const rawMsg = typeof err?.message === "string" ? err.message : String(err || "Unknown error");
+      const safeMsg = `${name}${rawMsg}`.replace(/\s+/g, " ").slice(0, 200);
+      return reply.code(502).send({ error: `R2 live preview failed: ${safeMsg}` });
+    }
   });
 
   app.post("/api/storage/r2-cleanup/execute", async (req, reply) => {

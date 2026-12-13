@@ -58,6 +58,35 @@
         <span class="stat-label">OAuth Alerts</span>
         <strong id="stat-oauth" class="stat-value">0</strong>
       </div>
+      <div class="stat-cell stat-cell-r2">
+        <span class="stat-label">R2 Storage Quota</span>
+        <strong id="stat-r2-quota" class="stat-value">—</strong>
+        <span id="stat-r2-sub" class="stat-sub">Checking R2...</span>
+      </div>
+    </section>
+
+    <section id="r2-quota-card" class="card r2-quota-card" aria-label="Cloudflare R2 Free-Tier Quota">
+      <div class="r2-quota-head">
+        <div class="r2-quota-title-row">
+          <strong class="r2-quota-heading">Cloudflare R2 Storage</strong>
+          <code id="r2-bucket-name" class="r2-bucket-chip">curionila-media</code>
+          <span id="r2-status-badge" class="status-tag">Checking...</span>
+          <span id="r2-mode-badge" class="status-tag">Preview Only</span>
+        </div>
+        <div class="r2-quota-actions">
+          <span id="r2-last-checked" class="r2-checked-text">Not scanned yet</span>
+          <button id="r2-refresh-btn" class="btn btn-secondary btn-compact" type="button">Refresh Live R2 Quota</button>
+        </div>
+      </div>
+      <div class="r2-meter-wrap" aria-label="R2 storage usage meter">
+        <div class="r2-meter-track" role="progressbar" id="r2-meter-track" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <div id="r2-meter-fill" class="r2-meter-fill r2-fill-ok" style="width: 0%"></div>
+          <span id="r2-marker-warn" class="r2-meter-marker r2-marker-warn" style="left: 70%" title="Warning threshold (7.0 GB)"></span>
+          <span id="r2-marker-cap" class="r2-meter-marker r2-marker-cap" style="left: 85%" title="Hard cap threshold (8.5 GB)"></span>
+        </div>
+      </div>
+      <div id="r2-quota-meta" class="r2-quota-meta">Loading Cloudflare R2 free-tier telemetry...</div>
+      <div id="r2-quota-error" class="r2-quota-error" hidden></div>
     </section>
 
     <!-- Tab 1: Review & Approval -->

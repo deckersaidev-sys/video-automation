@@ -1622,3 +1622,101 @@ test("resolveYouTubeMediaStream converts HTTPS Web ReadableStream into a pipeabl
     globalThis.fetch = origFetch;
   }
 });
+
+test("Dashboard serves R2 quota meter (read-only) and R2 status/preview routes report quota & 502 failures cleanly", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "curionila-r2-ui-"));
+  let deleteCalls = 0;
+  let shouldFail = false;
+
+  const mockR2: R2StorageClient = {
+    async listObjects() {
+      if (shouldFail) {
+        const err = new Error("R2 S3 ListObjectsV2 timed out");
+        err.name = "TimeoutError";
+        throw err;
+      }
+      return [
+        { key: "jobs/ep1/video.mp4", size: 100_000_000, lastModified: "2026-12-12T10:00:00.000Z" },
+        { key: "jobs/ep1/cover.png", size: 57_930_000, lastModified: "2026-12-12T10:00:05.000Z" },
+      ];
+    },
+    async deleteObjects() {
+      deleteCalls++;
+      return { deleted: [], errors: [] };
+    },
+  };
+
+  const { app } = buildServer({
+    dbPath: path.join(dir, "r2ui.sqlite"),
+    mediaDir: path.join(dir, "media"),
+    dryRun: true,
+    enableCron: false,
+    r2CleanupMode: "preview",
+    studioApiSecret: "r2-ui-sec",
+    r2StorageClient: mockR2,
+  });
+
+  try {
+    const htmlRes = await app.inject({ method: "GET", url: "/" });
+    assert.equal(htmlRes.statusCode, 200);
+    assert.ok(htmlRes.payload.includes('id="stat-r2-quota"'));
+    assert.ok(htmlRes.payload.includes('id="r2-quota-card"'));
+    assert.ok(htmlRes.payload.includes('id="r2-meter-fill"'));
+    assert.ok(htmlRes.payload.includes('id="r2-refresh-btn"'));
+    assert.equal(htmlRes.payload.includes("/api/storage/r2-cleanup/execute"), false);
+
+    const jsRes = await app.inject({ method: "GET", url: "/app.js" });
+    assert.equal(jsRes.statusCode, 200);
+    assert.ok(jsRes.payload.includes("/api/storage/r2-cleanup/status"));
+    assert.ok(jsRes.payload.includes("/api/storage/r2-cleanup/status?live=1"));
+    assert.equal(jsRes.payload.includes("/api/storage/r2-cleanup/execute"), false);
+
+    const headers = { "x-studio-secret": "r2-ui-sec" };
+    const initStatusRes = await app.inject({ method: "GET", url: "/api/storage/r2-cleanup/status", headers });
+    assert.equal(initStatusRes.statusCode, 200);
+    const initStatus = initStatusRes.json();
+    assert.equal(initStatus.last_report, null);
+    assert.equal(initStatus.mode, "preview");
+
+    const liveStatusRes = await app.inject({ method: "GET", url: "/api/storage/r2-cleanup/status?live=1", headers });
+    assert.equal(liveStatusRes.statusCode, 200);
+    const liveStatus = liveStatusRes.json();
+    assert.equal(liveStatus.last_report.executed, false);
+    assert.equal(liveStatus.last_report.deleted_count, 0);
+    assert.equal(liveStatus.last_report.plan.r2_live_listed, true);
+    assert.equal(liveStatus.last_report.plan.total_bucket_objects, 2);
+    assert.equal(liveStatus.last_report.plan.total_bucket_bytes, 157_930_000);
+    assert.equal(liveStatus.last_report.plan.free_tier_budget.status, "ok");
+    assert.equal(deleteCalls, 0);
+
+    const previewRes = await app.inject({ method: "POST", url: "/api/storage/r2-cleanup/preview", headers });
+    assert.equal(previewRes.statusCode, 200);
+    const preview = previewRes.json();
+    assert.equal(preview.executed, false);
+    assert.equal(preview.deleted_count, 0);
+    assert.equal(preview.plan.r2_live_listed, true);
+    assert.equal(preview.plan.total_bucket_objects, 2);
+    assert.equal(preview.plan.total_bucket_bytes, 157_930_000);
+    assert.equal(preview.plan.free_tier_budget.status, "ok");
+    assert.equal(deleteCalls, 0);
+
+    const cachedStatusRes = await app.inject({ method: "GET", url: "/api/storage/r2-cleanup/status", headers });
+    assert.equal(cachedStatusRes.statusCode, 200);
+    const cached = cachedStatusRes.json();
+    assert.equal(cached.last_report.plan.total_bucket_bytes, 157_930_000);
+    assert.equal(cached.last_report.plan.free_tier_budget.status, "ok");
+
+    shouldFail = true;
+    const liveErrRes = await app.inject({ method: "GET", url: "/api/storage/r2-cleanup/status?live=1", headers });
+    assert.equal(liveErrRes.statusCode, 502);
+    assert.match(liveErrRes.json().error, /^R2 live preview failed: TimeoutError:/);
+
+    const errRes = await app.inject({ method: "POST", url: "/api/storage/r2-cleanup/preview", headers });
+    assert.equal(errRes.statusCode, 502);
+    const errBody = errRes.json();
+    assert.match(errBody.error, /^R2 live preview failed: TimeoutError:/);
+  } finally {
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
