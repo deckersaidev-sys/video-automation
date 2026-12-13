@@ -14,6 +14,7 @@ import { publishFacebookReel, publishInstagramReel, publishThreadsPost } from ".
 import { runQueueTick } from "../src/services/queueWorker.js";
 import {
   evaluateR2CleanupPlan,
+  getR2CleanupStatus,
   R2StorageClient,
   runDailyR2CleanupIfDue,
   runR2Cleanup,
@@ -1113,6 +1114,115 @@ test("R2 cleanup daily scheduler runs once per UTC day and /api/storage/r2-clean
     assert.equal(statusRes.json().mode, "preview");
   } finally {
     await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("R2 free-tier budget telemetry, cap clamping, and preview-mode safety", async () => {
+  const prevHardCap = process.env.R2_HARD_STORAGE_LIMIT_BYTES;
+  const prevWarnCap = process.env.R2_WARN_STORAGE_LIMIT_BYTES;
+  try {
+    process.env.R2_HARD_STORAGE_LIMIT_BYTES = "25000000000";
+    const clampedEnv = getEnvConfig();
+    assert.equal(clampedEnv.r2HardCapStorageBytes, 9_000_000_000);
+  } finally {
+    if (prevHardCap === undefined) delete process.env.R2_HARD_STORAGE_LIMIT_BYTES;
+    else process.env.R2_HARD_STORAGE_LIMIT_BYTES = prevHardCap;
+    if (prevWarnCap === undefined) delete process.env.R2_WARN_STORAGE_LIMIT_BYTES;
+    else process.env.R2_WARN_STORAGE_LIMIT_BYTES = prevWarnCap;
+  }
+
+  const { configs, db, dir } = makeTempEnv();
+  const baseUrl = "https://pub-budget-test.r2.dev";
+  const now = new Date("2026-12-20T12:00:00Z");
+  const eightDaysAgo = new Date(now.getTime() - 8 * 86400 * 1000).toISOString();
+
+  try {
+    const rOld = db
+      .prepare(
+        `INSERT INTO jobs (
+          content_id, channel_slug, format, language, title, video_url, cover_url, thumb_b_url, qa_sheets_json,
+          video_sha256, script_sha256, qa_passed, status, created_at, updated_at
+        ) VALUES ('job-budget-old', 'curionila-brasil', 'short', 'pt-BR', 'Budget test?', ?, null, null, '{}', 'sha_b1', 'scr_b1', 1, 'published', ?, ?)`
+      )
+      .run(`${baseUrl}/jobs/job-budget-old/video.mp4`, eightDaysAgo, eightDaysAgo);
+
+    db.prepare(
+      `INSERT INTO scheduled_posts (
+        job_id, content_id, channel_slug, platform, integration_key, publish_at, state, remote_post_id, live_url, created_at, updated_at
+      ) VALUES (?, 'job-budget-old', 'curionila-brasil', 'youtube', 'curionila-brasil:youtube', ?, 'published', 'ytBudget1', 'https://www.youtube.com/shorts/ytBudget1', ?, ?)`
+    ).run(Number(rOld.lastInsertRowid), eightDaysAgo, eightDaysAgo, eightDaysAgo);
+
+    const baseEnv = {
+      ...getEnvConfig(),
+      dryRun: true,
+      r2CleanupMode: "preview" as const,
+      r2CleanupRetentionDays: 7,
+      r2BucketName: "curionila-media",
+      r2PublicBaseUrl: baseUrl,
+      r2EndpointUrl: "https://e1.r2.cloudflarestorage.com",
+      r2AccessKeyId: "dummy-id",
+      r2SecretAccessKey: "dummy-secret",
+      r2FreeLimitBytes: 10_000_000_000,
+      r2WarnStorageBytes: 7_000_000_000,
+      r2HardCapStorageBytes: 8_500_000_000,
+    };
+
+    let deleteCalls = 0;
+    const makeClient = (objects: Array<{ key: string; size: number; lastModified: string }>): R2StorageClient => ({
+      async listObjects() {
+        return objects;
+      },
+      async deleteObjects() {
+        deleteCalls++;
+        return { deleted: [], errors: [] };
+      },
+    });
+
+    const okPlan = await evaluateR2CleanupPlan(db, configs, baseEnv, {
+      now,
+      storageClient: makeClient([{ key: "checks/r2-connection-test.txt", size: 45, lastModified: eightDaysAgo }]),
+    });
+    assert.equal(okPlan.free_tier_budget.status, "ok");
+    assert.equal(okPlan.free_tier_budget.remaining_before_hard_cap_bytes, 8_500_000_000 - 45);
+
+    const warnPlan = await evaluateR2CleanupPlan(db, configs, baseEnv, {
+      now,
+      storageClient: makeClient([{ key: "checks/warn.bin", size: 7_500_000_000, lastModified: eightDaysAgo }]),
+    });
+    assert.equal(warnPlan.free_tier_budget.status, "warning");
+
+    const hardCapClient = makeClient([
+      { key: "jobs/job-budget-old/video.mp4", size: 2_000_000_000, lastModified: eightDaysAgo },
+      { key: "checks/other.bin", size: 6_600_000_000, lastModified: eightDaysAgo },
+    ]);
+    const capPlan = await evaluateR2CleanupPlan(db, configs, baseEnv, {
+      now,
+      storageClient: hardCapClient,
+    });
+    assert.equal(capPlan.free_tier_budget.status, "hard_cap_reached");
+    assert.equal(capPlan.free_tier_budget.remaining_before_hard_cap_bytes, 0);
+    assert.equal(capPlan.free_tier_budget.reclaimable_bytes, 2_000_000_000);
+    assert.equal(capPlan.free_tier_budget.projected_after_cleanup_bytes, 6_600_000_000);
+
+    const runRes = await runR2Cleanup(db, configs, baseEnv, {
+      now,
+      execute: true,
+      confirmPermanentDelete: true,
+      storageClient: hardCapClient,
+    });
+    assert.equal(runRes.executed, false);
+    assert.equal(runRes.deleted_count, 0);
+    assert.equal(deleteCalls, 0);
+
+    const status = getR2CleanupStatus(db, baseEnv);
+    assert.deepEqual(status.free_tier_limits, {
+      storage_free_limit_bytes: 10_000_000_000,
+      storage_warn_bytes: 7_000_000_000,
+      storage_hard_cap_bytes: 8_500_000_000,
+    });
+  } finally {
+    db.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

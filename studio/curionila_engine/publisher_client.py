@@ -3,11 +3,90 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sys
 from pathlib import Path
 from typing import Any
 
 import boto3
 import requests
+
+R2_FREE_STORAGE_LIMIT_BYTES = 10_000_000_000
+R2_DEFAULT_WARN_BYTES = 7_000_000_000
+R2_DEFAULT_HARD_CAP_BYTES = 8_500_000_000
+R2_MAX_ALLOWED_HARD_CAP_BYTES = 9_000_000_000
+R2_DEFAULT_MAX_SINGLE_FILE_BYTES = 500_000_000
+
+
+class R2FreeTierLimitError(RuntimeError):
+    """Raised before uploading when an R2 upload would threaten the 10 GB monthly free limit."""
+
+
+def get_r2_bucket_usage_bytes(s3_client: Any, bucket: str) -> tuple[int, int]:
+    total_bytes = 0
+    object_count = 0
+    token: str | None = None
+    while True:
+        kwargs: dict[str, Any] = {"Bucket": bucket, "MaxKeys": 1000}
+        if token:
+            kwargs["ContinuationToken"] = token
+        resp = s3_client.list_objects_v2(**kwargs)
+        for item in resp.get("Contents") or []:
+            total_bytes += int(item.get("Size", 0) or 0)
+            object_count += 1
+        if not resp.get("IsTruncated"):
+            break
+        token = resp.get("NextContinuationToken")
+        if not token:
+            break
+    return total_bytes, object_count
+
+
+def check_r2_free_tier_budget(
+    s3_client: Any,
+    bucket: str,
+    incoming_bytes: int,
+    *,
+    warn_bytes: int = R2_DEFAULT_WARN_BYTES,
+    hard_cap_bytes: int = R2_DEFAULT_HARD_CAP_BYTES,
+    max_single_file_bytes: int = R2_DEFAULT_MAX_SINGLE_FILE_BYTES,
+) -> dict[str, Any]:
+    effective_hard_cap = min(max(1_000_000, int(hard_cap_bytes)), R2_MAX_ALLOWED_HARD_CAP_BYTES)
+    effective_warn = min(max(1_000_000, int(warn_bytes)), effective_hard_cap)
+    effective_max_file = max(1_000_000, int(max_single_file_bytes))
+
+    if incoming_bytes > effective_max_file:
+        raise R2FreeTierLimitError(
+            f"R2 upload blocked for '{bucket}': file size ({incoming_bytes / 1e6:.2f} MB) "
+            f"exceeds single-file safety limit ({effective_max_file / 1e6:.0f} MB)."
+        )
+
+    current_bytes, object_count = get_r2_bucket_usage_bytes(s3_client, bucket)
+    projected_bytes = current_bytes + int(incoming_bytes)
+
+    if projected_bytes > effective_hard_cap:
+        raise R2FreeTierLimitError(
+            f"R2 free-tier circuit breaker blocked upload to '{bucket}': "
+            f"current={current_bytes / 1e9:.3f} GB + incoming={incoming_bytes / 1e6:.2f} MB = "
+            f"{projected_bytes / 1e9:.3f} GB exceeds hard cap {effective_hard_cap / 1e9:.2f} GB "
+            f"(Cloudflare R2 monthly free tier is 10.00 GB). Approve/run R2 cleanup first."
+        )
+
+    if projected_bytes >= effective_warn:
+        print(
+            f"[R2 Free-Tier Warning] bucket='{bucket}' projected={projected_bytes / 1e9:.3f} GB "
+            f"/ 10.00 GB free allowance (hard cap {effective_hard_cap / 1e9:.2f} GB).",
+            file=sys.stderr,
+        )
+
+    return {
+        "current_bytes": current_bytes,
+        "object_count": object_count,
+        "incoming_bytes": int(incoming_bytes),
+        "projected_bytes": projected_bytes,
+        "warn_bytes": effective_warn,
+        "hard_cap_bytes": effective_hard_cap,
+        "free_limit_bytes": R2_FREE_STORAGE_LIMIT_BYTES,
+    }
 
 
 def upload_media_file(local_path: Path, object_key: str) -> str:
@@ -29,6 +108,19 @@ def upload_media_file(local_path: Path, object_key: str) -> str:
             aws_secret_access_key=secret_key,
             region_name="auto",
         )
+        if os.environ.get("R2_FREE_TIER_GUARD", "true").strip().lower() != "false":
+            warn_b = int(os.environ.get("R2_WARN_STORAGE_LIMIT_BYTES", str(R2_DEFAULT_WARN_BYTES)))
+            hard_b = int(os.environ.get("R2_HARD_STORAGE_LIMIT_BYTES", str(R2_DEFAULT_HARD_CAP_BYTES)))
+            max_f = int(os.environ.get("R2_MAX_SINGLE_FILE_BYTES", str(R2_DEFAULT_MAX_SINGLE_FILE_BYTES)))
+            check_r2_free_tier_budget(
+                s3,
+                bucket,
+                local_path.stat().st_size,
+                warn_bytes=warn_b,
+                hard_cap_bytes=hard_b,
+                max_single_file_bytes=max_f,
+            )
+
         ext = local_path.suffix.lower()
         ctype = {
             ".mp4": "video/mp4",
@@ -37,7 +129,12 @@ def upload_media_file(local_path: Path, object_key: str) -> str:
             ".jpeg": "image/jpeg",
             ".srt": "text/plain; charset=utf-8",
         }.get(ext, "application/octet-stream")
-        s3.upload_file(str(local_path), bucket, object_key, ExtraArgs={"ContentType": ctype})
+        s3.upload_file(
+            str(local_path),
+            bucket,
+            object_key,
+            ExtraArgs={"ContentType": ctype, "StorageClass": "STANDARD"},
+        )
         if public_base:
             return f"{public_base}/{object_key}"
         return f"{endpoint.rstrip('/')}/{bucket}/{object_key}"

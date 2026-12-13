@@ -144,11 +144,23 @@ export interface EnvConfig {
   r2SecretAccessKey: string;
   r2CleanupMode: "preview" | "delete";
   r2CleanupRetentionDays: number;
+  r2FreeLimitBytes: number;
+  r2WarnStorageBytes: number;
+  r2HardCapStorageBytes: number;
 }
 
 export function getEnvConfig(): EnvConfig {
   const defaultDataDir = resolveDefaultDataDir(PROJECT_ROOT);
   const parsedRetention = Number(process.env.R2_CLEANUP_RETENTION_DAYS || 7);
+  const parsedHardCap = Number(process.env.R2_HARD_STORAGE_LIMIT_BYTES || 8_500_000_000);
+  const hardCapBytes = Number.isFinite(parsedHardCap)
+    ? Math.min(Math.max(1_000_000_000, parsedHardCap), 9_000_000_000)
+    : 8_500_000_000;
+  const parsedWarnCap = Number(process.env.R2_WARN_STORAGE_LIMIT_BYTES || 7_000_000_000);
+  const warnBytes = Number.isFinite(parsedWarnCap)
+    ? Math.min(Math.max(1_000_000_000, parsedWarnCap), hardCapBytes)
+    : Math.min(7_000_000_000, hardCapBytes);
+
   return {
     port: Number(process.env.PORT || 4007),
     host: process.env.HOST || "0.0.0.0",
@@ -171,5 +183,8 @@ export function getEnvConfig(): EnvConfig {
     r2SecretAccessKey: (process.env.R2_SECRET_ACCESS_KEY || "").trim(),
     r2CleanupMode: process.env.R2_CLEANUP_MODE === "delete" ? "delete" : "preview",
     r2CleanupRetentionDays: Number.isFinite(parsedRetention) && parsedRetention >= 7 ? parsedRetention : 7,
+    r2FreeLimitBytes: 10_000_000_000,
+    r2WarnStorageBytes: warnBytes,
+    r2HardCapStorageBytes: hardCapBytes,
   };
 }

@@ -97,6 +97,7 @@ export function registerApiRoutes(
     return {
       ok: true,
       dry_run: env.dryRun,
+      r2_cleanup_mode: env.r2CleanupMode,
       auth_protected: Boolean(env.studioApiSecret),
       global_pause: getGlobalPause(db),
       channels_count: chCount,

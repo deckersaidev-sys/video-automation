@@ -2,6 +2,19 @@ import { DeleteObjectsCommand, ListObjectsV2Command, S3Client } from "@aws-sdk/c
 import { AppConfigs, EnvConfig } from "../config.js";
 import { AppDb } from "../db/database.js";
 import { appendAudit } from "./approvalRamp.js";
+import { sendAlert } from "./oauthMonitor.js";
+
+export interface R2FreeTierBudget {
+  storage_free_limit_bytes: number;
+  storage_warn_bytes: number;
+  storage_hard_cap_bytes: number;
+  current_bytes: number;
+  current_pct_of_free_tier: number;
+  remaining_before_hard_cap_bytes: number;
+  status: "ok" | "warning" | "hard_cap_reached";
+  reclaimable_bytes: number;
+  projected_after_cleanup_bytes: number;
+}
 
 export interface R2ObjectMeta {
   key: string;
@@ -50,6 +63,7 @@ export interface R2CleanupPlan {
     unrelated: string[];
     untracked: string[];
   };
+  free_tier_budget: R2FreeTierBudget;
 }
 
 export interface R2CleanupRunResult {
@@ -531,6 +545,25 @@ export async function evaluateR2CleanupPlan(
     }
   }
 
+  const storageFreeLimitBytes = env.r2FreeLimitBytes || 10_000_000_000;
+  const storageHardCapBytes = Math.min(
+    Math.max(1_000_000, env.r2HardCapStorageBytes || 8_500_000_000),
+    9_000_000_000
+  );
+  const storageWarnBytes = Math.min(
+    Math.max(1_000_000, env.r2WarnStorageBytes || 7_000_000_000),
+    storageHardCapBytes
+  );
+  const currentPctOfFreeTier = Number(((totalBucketBytes / storageFreeLimitBytes) * 100).toFixed(4));
+  const remainingBeforeHardCapBytes = Math.max(0, storageHardCapBytes - totalBucketBytes);
+  const budgetStatus: R2FreeTierBudget["status"] =
+    totalBucketBytes >= storageHardCapBytes
+      ? "hard_cap_reached"
+      : totalBucketBytes >= storageWarnBytes
+        ? "warning"
+        : "ok";
+  const projectedAfterCleanupBytes = Math.max(0, totalBucketBytes - eligibleTotalBytes);
+
   return {
     bucket: env.r2BucketName,
     mode: env.r2CleanupMode,
@@ -548,6 +581,17 @@ export async function evaluateR2CleanupPlan(
     eligible_objects: eligibleObjects,
     preserved_summary: preservedSummary,
     preserved_samples: preservedSamples,
+    free_tier_budget: {
+      storage_free_limit_bytes: storageFreeLimitBytes,
+      storage_warn_bytes: storageWarnBytes,
+      storage_hard_cap_bytes: storageHardCapBytes,
+      current_bytes: totalBucketBytes,
+      current_pct_of_free_tier: currentPctOfFreeTier,
+      remaining_before_hard_cap_bytes: remainingBeforeHardCapBytes,
+      status: budgetStatus,
+      reclaimable_bytes: eligibleTotalBytes,
+      projected_after_cleanup_bytes: projectedAfterCleanupBytes,
+    },
   };
 }
 
@@ -634,9 +678,26 @@ export async function runR2Cleanup(
       deleted_count: deletedKeys.length,
       deleted_bytes: deletedBytes,
       preserved_summary: plan.preserved_summary,
+      free_tier_budget_status: plan.free_tier_budget.status,
       blocked_reason: blockedReason || null,
     }
   );
+
+  if (plan.free_tier_budget.status !== "ok" && env.alertWebhookUrl) {
+    const isHardCap = plan.free_tier_budget.status === "hard_cap_reached";
+    const title = `R2 Free-Tier ${isHardCap ? "HARD CAP REACHED" : "Storage Warning"}`;
+    const currentGb = (plan.free_tier_budget.current_bytes / 1e9).toFixed(3);
+    const limitGb = (plan.free_tier_budget.storage_free_limit_bytes / 1e9).toFixed(2);
+    const hardCapGb = (plan.free_tier_budget.storage_hard_cap_bytes / 1e9).toFixed(2);
+    const msg =
+      `Bucket '${plan.bucket}' is at ${currentGb} GB / ${limitGb} GB free tier ` +
+      `(hard cap ${hardCapGb} GB, mode=${plan.mode}, reclaimable=${plan.eligible_total_mb} MB).`;
+    try {
+      await sendAlert(env.alertWebhookUrl, title, msg);
+    } catch {
+      // Never block cleanup reporting on webhook transport failures
+    }
+  }
 
   return result;
 }
@@ -699,6 +760,11 @@ export function getR2CleanupStatus(db: AppDb, env: EnvConfig) {
     dry_run: env.dryRun,
     retention_days: Math.max(7, env.r2CleanupRetentionDays),
     r2_configured: Boolean(env.r2EndpointUrl && env.r2BucketName && env.r2AccessKeyId && env.r2SecretAccessKey),
+    free_tier_limits: {
+      storage_free_limit_bytes: env.r2FreeLimitBytes,
+      storage_warn_bytes: env.r2WarnStorageBytes,
+      storage_hard_cap_bytes: env.r2HardCapStorageBytes,
+    },
     last_run_day: getVal("r2_cleanup_last_run_day"),
     last_run_at: getVal("r2_cleanup_last_run_at"),
     last_report: lastReport,

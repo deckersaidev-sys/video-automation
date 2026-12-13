@@ -142,5 +142,15 @@
       "/audio_tmp/"
     ],
     "preserve_publication_history": true
+  },
+  "r2_free_tier_guard": {
+    "enabled": true,
+    "free_storage_limit_bytes": 10000000000,
+    "warn_storage_bytes": 7000000000,
+    "hard_cap_storage_bytes": 8500000000,
+    "max_single_file_bytes": 500000000,
+    "required_storage_class": "STANDARD",
+    "free_class_a_ops_per_month": 1000000,
+    "free_class_b_ops_per_month": 10000000
   }
 }
