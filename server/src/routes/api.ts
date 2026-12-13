@@ -28,6 +28,7 @@ import {
 } from "../services/r2Cleanup.js";
 import { createYouTubeAnalyticsCollector, youtubeAnalyticsStatus, youtubeOwnerAnalytics } from "../services/youtubeAnalytics.js";
 import { createYouTubeCommentSync, readYouTubeCommentSyncStatus } from "../services/youtubeComments.js";
+import { installYouTubeScheduling } from "../services/youtubeScheduling.js";
 import { createYouTubeStatsReader } from "../services/youtubeStats.js";
 import { findNextLegalSlot, validateSlot } from "../services/slotGuard.js";
 
@@ -118,6 +119,8 @@ export function registerApiRoutes(
     setGlobalPause(db, body.paused);
     return { global_pause: getGlobalPause(db) };
   });
+
+  installYouTubeScheduling(app, db, configs, env);
 
   app.get("/api/channels", async () => {
     const channels = db.prepare(`SELECT * FROM channels ORDER BY brand_name ASC`).all() as Array<any>;

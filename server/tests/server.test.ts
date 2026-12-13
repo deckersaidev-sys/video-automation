@@ -60,12 +60,12 @@ test("YouTube OAuth rejects unsolicited callbacks and issues unique opaque state
   }
 });
 
-test("12 channels seed and validate cleanly", () => {
+test("13 channels seed and validate cleanly", () => {
   const { configs, db, dir } = makeTempEnv();
   try {
-    assert.equal(Object.keys(configs.channelsFile.channels).length, 12);
+    assert.equal(Object.keys(configs.channelsFile.channels).length, 13);
     const rows = db.prepare(`SELECT slug FROM channels`).all() as Array<{ slug: string }>;
-    assert.equal(rows.length, 12);
+    assert.equal(rows.length, 13);
     for (const slug of ["maestro-nilo", "curionila-hindi", "curionila-casos", "curionila-main", "curionila-pets"]) {
       assert.ok(rows.some((r) => r.slug === slug), `Missing channel ${slug}`);
     }
@@ -495,7 +495,7 @@ test("STUDIO_API_SECRET protects /api routes while leaving /api/health and OAuth
       headers: { "x-studio-secret": "super-secret-test-key" },
     });
     assert.equal(okAuth.statusCode, 200);
-    assert.equal(okAuth.json().channels.length, 12);
+    assert.equal(okAuth.json().channels.length, 13);
 
     const oauthCb = await app.inject({ method: "GET", url: "/api/oauth/google/callback" });
     assert.notEqual(oauthCb.statusCode, 401);
@@ -1273,7 +1273,7 @@ test("R2 free-tier budget telemetry, cap clamping, and preview-mode safety", asy
   }
 });
 
-test("Multi-platform fan-out covers all 12 channels, respects short_only & connected mirrors, and guards R2 cleanup", async () => {
+test("Multi-platform fan-out protects the YouTube-only channel, respects short_only & connected mirrors, and guards R2 cleanup", async () => {
   const { configs, db, dir } = makeTempEnv();
   const prevBskyH = process.env.BLUESKY_HANDLE;
   const prevBskyP = process.env.BLUESKY_APP_PASSWORD;
@@ -1296,9 +1296,9 @@ test("Multi-platform fan-out covers all 12 channels, respects short_only & conne
     // 1. All 12 channels have all 6 platforms configured
     const expectedPlatforms = ["bluesky", "facebook", "instagram", "threads", "tiktok", "youtube"];
     const allChannels = Object.values(configs.channelsFile.channels);
-    assert.equal(allChannels.length, 12);
+    assert.equal(allChannels.length, 13);
     for (const ch of allChannels) {
-      assert.deepEqual(Object.keys(ch.destinations).sort(), expectedPlatforms);
+      assert.deepEqual(Object.keys(ch.destinations).sort(), ch.slug === "a-little-forward" ? ["youtube"] : expectedPlatforms);
     }
 
     // 2. voxelwhy 9:16 Short -> all 6 platforms scheduled with expected integration keys

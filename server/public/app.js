@@ -66,7 +66,7 @@ async function api(url, opts = {}) {
   if (secret) {
     headers["x-studio-secret"] = secret;
   }
-  if (opts.body && typeof opts.body !== "string") {
+  if (opts.body && typeof opts.body !== "string" && !(opts.body instanceof FormData)) {
     headers["Content-Type"] = "application/json";
     opts.body = JSON.stringify(opts.body);
   }
@@ -79,6 +79,103 @@ async function api(url, opts = {}) {
   }
   if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
   return data;
+}
+
+function setupNativeYouTubeSchedule() {
+  const form = document.getElementById("native-yt-form");
+  const channel = document.getElementById("native-yt-channel");
+  const status = document.getElementById("native-yt-status");
+  const list = document.getElementById("native-yt-list");
+  const submit = document.getElementById("native-yt-submit");
+  const refresh = document.getElementById("native-yt-refresh");
+  let busy = false;
+  let requestId = 0;
+
+  const urlFor = id => /^[A-Za-z0-9_-]{11}$/.test(id || "") ? "https://studio.youtube.com/video/" + id + "/edit" : null;
+  const row = (item, state, source) => {
+    const link = urlFor(item.remote_id);
+    return "<tr><td>" + esc(item.publish_at.replace("T"," ").slice(0,16) + " UTC") + "</td><td>" +
+      (link ? '<a target="_blank" rel="noopener noreferrer" href="' + esc(link) + '">' + esc(item.title) + '</a>' : esc(item.title)) +
+      "</td><td>" + esc(source) + "</td><td>" + esc(state) + "</td></tr>";
+  };
+
+  async function readSchedule() {
+    const version = ++requestId;
+    const slug = channel.value;
+    refresh.disabled = true;
+    try {
+      const data = await api("/api/youtube-schedule?channel=" + encodeURIComponent(slug), {cache:"no-store"});
+      if (version !== requestId || slug !== channel.value) return null;
+      const rows = data.videos.map(v => row(v, "Scheduled by YouTube", v.source))
+        .concat(data.studio_history.map(h => row(h, {
+          published:"Published", verify_on_youtube:"Check in YouTube before retrying", sending:"Upload outcome not confirmed", scheduled:"Check current YouTube status",
+        }[h.state] || h.state, "Vantalume")));
+      list.innerHTML = rows.length ? '<table><thead><tr><th>Time</th><th>Video</th><th>Origin</th><th>Status</th></tr></thead><tbody>'+
+        rows.join("") + '</tbody></table>' : '<p class="panel-desc">No upcoming bookings visible in recent YouTube uploads.</p>';
+      return data;
+    } finally {
+      if (version === requestId) refresh.disabled = false;
+    }
+  }
+
+  channel.addEventListener("change", () => {
+    requestId++;
+    refresh.disabled = false;
+    list.innerHTML = "";
+    if (!busy) status.textContent = "Check this channel’s YouTube schedule before submitting.";
+  });
+  refresh.addEventListener("click", async () => {
+    if (busy || !channel.value) return;
+    status.textContent = "Checking recent YouTube uploads.";
+    try {
+      const data = await readSchedule();
+      if (data) status.textContent = data.channel + ": " + data.videos.length + " YouTube-confirmed schedules found." +
+        (data.capped ? " Checked the most recent 100 uploads." : "") +
+        " Separate Postiz jobs won't appear here before they reach YouTube.";
+    } catch (err) {
+      status.textContent = err.message;
+    }
+  });
+
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (busy) return;
+    const slug = channel.value;
+    const data = new FormData(form);
+    const f = data.get("video");
+    const raw = document.getElementById("native-yt-time").value;
+    const when = new Date(raw + "Z");
+    if (!slug || !Number.isFinite(when.getTime()) || !(f instanceof File) || !f.size || f.size > 75 * 1024 * 1024) {
+      status.textContent = "Choose a valid UTC time and an MP4 up to 75 MiB."; return;
+    }
+    // File last: the backend validates metadata before reading the MP4.
+    data.delete("video");
+    data.append("publish_at", when.toISOString());
+    data.append("video", f);
+    busy = true;
+    submit.disabled = true;
+    channel.disabled = true;
+    refresh.disabled = true;
+    status.textContent = "Uploading and verifying on YouTube. Keep Studio open.";
+    try {
+      const result = await api("/api/youtube-schedule", { method:"POST", body:data });
+      const msg = result.verified ? "YouTube confirmed: " + result.title + " on " + result.channel + ", " +
+        result.publish_at.replace("T"," ").slice(0,16) + " UTC. " + (result.warnings || []).join(" ") : result.message;
+      status.textContent = msg;
+      if (result.verified) {
+        form.reset();
+        channel.value = slug;
+      }
+      try { await readSchedule(); } catch { /* do not overwrite the upload receipt */ }
+    } catch (err) {
+      status.textContent = err instanceof TypeError ? "No schedule receipt received. Check the YouTube schedule before retrying." : err.message;
+    } finally {
+      busy = false;
+      submit.disabled = false;
+      channel.disabled = false;
+      refresh.disabled = false;
+    }
+  });
 }
 
 function setupTabs() {
@@ -1198,7 +1295,7 @@ function populateSelects() {
   updateChannelFilter("filter-job-channel");
   updateChannelFilter("filter-calendar-channel");
   const opts = state.channels.map((c) => `<option value="${esc(c.slug)}">${esc(c.brand_name)} (${esc(c.language)})</option>`).join("");
-  for (const id of ["sg-channel", "trend-channel"]) {
+  for (const id of ["sg-channel", "trend-channel", "native-yt-channel"]) {
     const sel = document.getElementById(id);
     const prev = sel.value;
     sel.innerHTML = opts;
@@ -1314,6 +1411,7 @@ document.addEventListener("DOMContentLoaded", () => {
     } catch (err) { status.textContent = err.message || "Could not check YouTube."; }
     finally { btn.disabled = false; }
   });
+  setupNativeYouTubeSchedule();
   document.getElementById("comments-sync-btn")?.addEventListener("click", () => void syncYouTubeComments());
   document.getElementById("modal-close").addEventListener("click", () => document.getElementById("sheet-modal").close());
   document.getElementById("filter-job-status").addEventListener("change", renderJobs);

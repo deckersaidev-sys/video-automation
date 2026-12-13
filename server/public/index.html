@@ -28,7 +28,7 @@
 
     <nav class="nav-tabs" aria-label="Studio sections">
       <button class="nav-tab active" data-tab="review" id="tab-review" type="button">Review &amp; Approve <span id="badge-review" class="tab-count">0</span></button>
-      <button class="nav-tab" data-tab="calendar" id="tab-calendar" type="button">12-Channel Schedule</button>
+      <button class="nav-tab" data-tab="calendar" id="tab-calendar" type="button">Channel Schedule</button>
       <button class="nav-tab" data-tab="growth" id="tab-growth" type="button">Growth, A/B &amp; Collabs</button>
       <button class="nav-tab" data-tab="polls" id="tab-polls" type="button">Polls &amp; TikTok Drawer</button>
       <button class="nav-tab" data-tab="comments" id="tab-comments" type="button">Comment Inbox</button>
@@ -117,14 +117,41 @@
       <div id="jobs-list" class="stack-list"></div>
     </section>
 
-    <!-- Tab 2: 12-Channel Schedule -->
+    <!-- Tab 2: Channel Schedule -->
     <section id="panel-calendar" class="tab-panel">
       <div class="panel-header">
         <div>
-          <h2>12-Channel Schedule &amp; Slot Guard</h2>
+          <h2>Channel Schedule &amp; Slot Guard</h2>
           <p class="panel-desc">Audience-matched slots with anti-burst protection, 14-day topic dedupe, and staggered mirror sequencing.</p>
         </div>
       </div>
+
+      <article class="card" aria-labelledby="native-yt-heading">
+        <h3 id="native-yt-heading">Schedule directly on YouTube</h3>
+        <p class="panel-desc">Upload a finished MP4 to YouTube via Vantalume. YouTube releases it later even if your PC or Postiz is off. This never posts to mirrors. To cancel a reservation YouTube has accepted, use YouTube Studio.</p>
+        <form id="native-yt-form">
+          <div class="form-row">
+            <label>Channel <select id="native-yt-channel" name="channel" class="select-input" required></select></label>
+            <label>Format <select id="native-yt-format" name="format" class="select-input"><option value="short">9:16 Short</option><option value="long">16:9 Long-form</option></select></label>
+            <label>Publish time (UTC) <input id="native-yt-time" type="datetime-local" class="text-input" required /></label>
+            <button class="btn btn-secondary" type="button" id="native-yt-refresh">Check YouTube schedule</button>
+          </div>
+          <div class="form-row">
+            <label class="grow">Title <input name="title" class="text-input" required maxlength="100" /></label>
+            <label>Finished MP4 (up to 75 MiB) <input type="file" name="video" accept="video/mp4,.mp4" required /></label>
+          </div>
+          <div class="form-row">
+            <label class="grow">Description <textarea name="description" class="text-input" maxlength="4500" rows="3"></textarea></label>
+            <label>Realistic altered or AI-generated content <select name="synthetic" class="select-input" required><option value="">Choose</option><option value="yes">Yes, disclose on YouTube</option><option value="no">No</option></select></label>
+          </div>
+          <div class="form-row">
+            <label><input name="qa" type="checkbox" value="true" required /> I checked this exact export, title, audience (not made for kids), rights and captions.</label>
+            <button class="btn btn-primary" type="submit" id="native-yt-submit">Schedule on YouTube only</button>
+          </div>
+        </form>
+        <p id="native-yt-status" class="panel-desc" role="status">Select a connected channel and check for existing YouTube bookings.</p>
+        <div id="native-yt-list" class="table-wrap"></div>
+      </article>
 
       <article class="card slot-tester">
         <h3>Slot Guard Validator</h3>
@@ -263,7 +290,7 @@
     <section id="panel-channels" class="tab-panel">
       <div class="panel-header">
         <div>
-          <h2>12 Channels, Verification Ramp &amp; OAuth Health</h2>
+          <h2>Channels, Verification Ramp &amp; OAuth Health</h2>
           <p class="panel-desc">See YouTube subscribers, public uploads and views on each channel card. Expand Recent videos for the latest public uploads.</p>
         </div>
         <label>Sort channels <select id="channels-sort" class="select-input"><option value="subscribers" selected>Most YouTube subscribers</option><option value="name">Name</option></select></label>
@@ -321,6 +348,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="/app.js?v=studio-analytics-1" type="module"></script>
+  <script src="/app.js?v=studio-native-schedule-1" type="module"></script>
 </body>
 </html>

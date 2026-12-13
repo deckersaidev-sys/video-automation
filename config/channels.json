@@ -1342,6 +1342,36 @@
           "verified": true
         }
       }
+    },
+    "a-little-forward": {
+      "slug": "a-little-forward",
+      "status": "active",
+      "priority": "medium",
+      "brand_name": "A Little Forward",
+      "youtube_handle": "@ALittleForwardStories",
+      "youtube_channel_id": "UCMb-voLyjoNxytqRzk65ucQ",
+      "language": "en-GB",
+      "audience_region": "UK and English-speaking audiences",
+      "default_format": "short",
+      "short_slots_utc": [
+        "18:00"
+      ],
+      "longform_slots_utc": [],
+      "max_per_day": 1,
+      "min_gap_hours": 6,
+      "approval_mode": "manual",
+      "human_verify_first_n": 0,
+      "pin_first_comment": false,
+      "style_archetype": "cinematic-fable",
+      "voices": {
+        "en-GB": "en-GB-RyanNeural"
+      },
+      "destinations": {
+        "youtube": {
+          "mode": "native_mp4",
+          "verified": false
+        }
+      }
     }
   }
 }
