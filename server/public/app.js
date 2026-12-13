@@ -90,6 +90,7 @@ function setupTabs() {
       document.querySelectorAll(".tab-panel").forEach((p) => {
         p.classList.toggle("active", p.id === `panel-${target}`);
       });
+      if (target === "channels") void loadYouTubeSummaries();
     });
   });
 }
@@ -697,6 +698,121 @@ function renderComments() {
   });
 }
 
+const ytSummaries = new Map();
+const ytVideos = new Map();
+const ytBusy = new Set();
+const ytCount = new Intl.NumberFormat();
+let loadingYouTubeSummaries = false;
+
+function youtubeCount(value) {
+  return value == null ? "Unavailable" : ytCount.format(BigInt(value));
+}
+
+function paintYouTubeStats(section) {
+  const slug = section.dataset.slug;
+  const summary = ytSummaries.get(slug);
+  const result = summary?.data;
+  const summaryBox = section.querySelector(".yt-summary");
+  const listBox = section.querySelector(".yt-videos");
+  const videosButton = section.querySelector(".yt-video-btn");
+  if (result?.status === "ok") {
+    summaryBox.innerHTML = `<dl class="yt-metrics">
+      <div><dt>Subscribers</dt><dd title="YouTube rounds subscriber counts to three significant figures">${result.subscribers_hidden ? "Hidden" : youtubeCount(result.subscribers)}</dd></div>
+      <div><dt>Public uploads</dt><dd>${youtubeCount(result.uploads)}</dd></div>
+      <div><dt>Channel views</dt><dd>${youtubeCount(result.views)}</dd></div>
+    </dl>`;
+  } else {
+    const status = {
+      connect_required: "Connect a YouTube channel to load stats.",
+      channel_not_configured: "No YouTube channel is configured.",
+      channel_not_found: "YouTube couldn’t find this channel.",
+      youtube_unavailable: "YouTube stats are temporarily unavailable.",
+    };
+    summaryBox.textContent = summary?.error || status[result?.status] || (ytBusy.has(slug) ? "Loading stats…" : "Stats load when you open Channels.");
+  }
+  videosButton.hidden = result?.status !== "ok";
+  const videos = ytVideos.get(slug);
+  videosButton.setAttribute("aria-expanded", String(Boolean(videos?.open)));
+  videosButton.textContent = videos?.open ? "Hide recent videos" : "Show recent videos";
+  listBox.hidden = !videos?.open;
+  if (!videos?.open) return;
+  if (videos.pending) {
+    listBox.textContent = "Loading recent videos…";
+  } else if (videos.error) {
+    listBox.textContent = videos.error;
+  } else if (!videos.rows?.length) {
+    listBox.textContent = "No recent public uploads found.";
+  } else {
+    listBox.innerHTML = `<ul>${videos.rows.map(video => `<li>
+      <a href="https://www.youtube.com/watch?v=${encodeURIComponent(video.id)}" target="_blank" rel="noopener noreferrer">${esc(video.title)}</a>
+      <span>${youtubeCount(video.views)}${video.views == null ? "" : " views"}</span>
+    </li>`).join("")}</ul>`;
+  }
+}
+
+function repaintYouTubeStats(slug) {
+  document.querySelectorAll(".yt-channel-stats").forEach(section => {
+    if (section.dataset.slug === slug) paintYouTubeStats(section);
+  });
+}
+
+async function loadYouTubeSummaries() {
+  if (loadingYouTubeSummaries || !state.channels.length) return;
+  const pending = state.channels.map(channel => channel.slug)
+    .filter(slug => !ytSummaries.has(slug) || ytSummaries.get(slug).until <= Date.now());
+  if (!pending.length) return;
+  loadingYouTubeSummaries = true;
+  try {
+    await Promise.all(Array.from({ length: Math.min(3, pending.length) }, async () => {
+      while (pending.length) {
+        const slug = pending.shift();
+        ytBusy.add(slug);
+        repaintYouTubeStats(slug);
+        try {
+          const data = await api(`/api/channels/${encodeURIComponent(slug)}/youtube-stats`);
+          ytSummaries.set(slug, { data, until: Date.now() + (data.status === "ok" ? 600000 : 30000) });
+        } catch (err) {
+          ytSummaries.set(slug, { error: err.message || "Stats unavailable.", until: Date.now() + 30000 });
+        } finally {
+          ytBusy.delete(slug);
+          repaintYouTubeStats(slug);
+        }
+      }
+    }));
+  } finally {
+    loadingYouTubeSummaries = false;
+  }
+}
+
+async function toggleRecentYouTubeVideos(slug) {
+  const current = ytVideos.get(slug);
+  if (current?.open) {
+    current.open = false;
+    repaintYouTubeStats(slug);
+    return;
+  }
+  if (current && (current.pending || current.until > Date.now())) {
+    current.open = true;
+    repaintYouTubeStats(slug);
+    return;
+  }
+  const entry = { open: true, pending: true, until: 0 };
+  ytVideos.set(slug, entry);
+  repaintYouTubeStats(slug);
+  try {
+    const data = await api(`/api/channels/${encodeURIComponent(slug)}/youtube-stats?videos=1`);
+    if (data.status !== "ok" || data.videos_unavailable) throw new Error("Recent videos are temporarily unavailable.");
+    entry.rows = data.videos;
+    entry.until = Date.now() + 600000;
+  } catch (err) {
+    entry.error = err.message || "Recent videos unavailable.";
+  } finally {
+    entry.pending = false;
+    repaintYouTubeStats(slug);
+  }
+}
+
+
 function renderChannels() {
   const grid = document.getElementById("channels-grid");
   grid.innerHTML = state.channels
@@ -722,6 +838,12 @@ function renderChannels() {
         <p class="panel-desc">${esc(cfg.audience_region || "")} · Verified: <strong>${c.verified_published_count}/${c.human_verify_first_n}</strong></p>
         <p class="panel-desc">Shorts UTC: <code>${esc(slots || "—")}</code> · Long UTC: <code>${esc(lfSlots || "—")}</code></p>
         <div class="meta-row" style="margin-top:8px;">${tokenChips}</div>
+        <section class="yt-channel-stats" data-slug="${esc(c.slug)}" aria-label="YouTube statistics">
+          <div class="yt-summary panel-desc" aria-live="polite"></div>
+          <button type="button" class="btn btn-secondary yt-video-btn" aria-expanded="false" hidden>Show recent videos</button>
+          <div class="yt-videos panel-desc" hidden></div>
+        </section>
+
         <button type="button" class="btn btn-secondary ch-youtube" data-slug="${esc(c.slug)}">Connect YouTube</button>
         <div class="form-row">
           <label>Approval Mode
@@ -742,6 +864,11 @@ function renderChannels() {
     })
     .join("");
 
+  grid.querySelectorAll(".yt-channel-stats").forEach(section => {
+    paintYouTubeStats(section);
+    section.querySelector(".yt-video-btn").addEventListener("click", () => void toggleRecentYouTubeVideos(section.dataset.slug));
+  });
+  if (document.getElementById("panel-channels")?.classList.contains("active")) void loadYouTubeSummaries();
   grid.querySelectorAll(".ch-youtube").forEach((btn) => {
     btn.addEventListener("click", async () => {
       try {
@@ -834,6 +961,7 @@ async function refreshAll() {
 
 document.addEventListener("DOMContentLoaded", () => {
   setupTabs();
+  if (window.location.hash === "#channels") document.getElementById("tab-channels")?.click();
   document.getElementById("modal-close").addEventListener("click", () => document.getElementById("sheet-modal").close());
   document.getElementById("filter-job-status").addEventListener("change", renderJobs);
   document.getElementById("r2-refresh-btn")?.addEventListener("click", () => {

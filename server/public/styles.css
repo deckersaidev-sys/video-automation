@@ -640,3 +640,14 @@ th {
   .channels-grid { grid-template-columns: 1fr; }
   .job-layout { grid-template-columns: 1fr; }
 }
+
+/* Public YouTube figures on the channel cards. */
+.yt-channel-stats { margin: 12px 0; }
+.yt-channel-stats [hidden] { display: none; }
+.yt-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem; margin: 0 0 .65rem; }
+.yt-metrics dt { font-size: .75rem; }
+.yt-metrics dd { margin: .15rem 0 0; font-weight: 700; overflow-wrap: anywhere; }
+.yt-videos ul { list-style: none; margin: .5rem 0 0; padding: 0; }
+.yt-videos li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .6rem; padding: .35rem 0; }
+.yt-videos a { color: inherit; text-decoration: underline; overflow-wrap: anywhere; }
+.yt-videos li span { white-space: nowrap; font-variant-numeric: tabular-nums; }

@@ -26,6 +26,7 @@ import {
   runDailyR2CleanupIfDue,
   runR2Cleanup,
 } from "../services/r2Cleanup.js";
+import { createYouTubeStatsReader } from "../services/youtubeStats.js";
 import { findNextLegalSlot, validateSlot } from "../services/slotGuard.js";
 
 const JobInputSchema = z.object({
@@ -140,6 +141,18 @@ export function registerApiRoutes(
       shared_hubs: configs.channelsFile.shared_hubs,
       tokens,
     };
+  });
+
+  const getYouTubeStats = createYouTubeStatsReader(db, env);
+  app.get("/api/channels/:slug/youtube-stats", async (req, reply) => {
+    reply.header("Cache-Control", "private, no-store");
+    // This uses the studio's connected Google credentials; never serve it on an unlocked instance.
+    if (!env.studioApiSecret) return reply.code(503).send({ error: "Lock Studio before enabling YouTube statistics" });
+    const { slug } = req.params as { slug: string };
+    const { videos } = req.query as { videos?: string };
+    const channel = Object.hasOwn(configs.channelsFile.channels, slug) ? configs.channelsFile.channels[slug] : undefined;
+    if (!channel) return reply.code(404).send({ error: "Channel not found" });
+    return getYouTubeStats(slug, channel, videos === "1");
   });
 
   app.patch("/api/channels/:slug", async (req, reply) => {
