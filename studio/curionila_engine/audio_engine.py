@@ -282,6 +282,29 @@ def synthesize_music_bed(
             "pulse_hz": 1.0,
             "warmth": 0.55,
         },
+        "tropical_pulse": {
+            "chords": [(293.66, 369.99, 440.0), (246.94, 293.66, 369.99), (329.63, 415.30, 493.88), (220.0, 277.18, 329.63)],
+            "pulse_hz": 2.8,
+            "warmth": 0.72,
+            "syncopate": True,
+            "shaker": 0.10,
+            "lowpass": 2600,
+        },
+        "comic_bounce": {
+            "chords": [(261.63, 329.63, 392.0), (220.0, 261.63, 329.63), (174.61, 220.0, 261.63), (196.0, 246.94, 293.66)],
+            "pulse_hz": 3.0,
+            "warmth": 0.70,
+            "decay": 14.0,
+            "bass_octave": True,
+            "lowpass": 2200,
+        },
+        "warm_folk": {
+            "chords": [(220.0, 277.18, 329.63), (196.0, 246.94, 293.66), (220.0, 277.18, 329.63), (246.94, 311.13, 369.99)],
+            "pulse_hz": 2.0,
+            "warmth": 0.68,
+            "drone_hz": 110.0,
+            "lowpass": 2000,
+        },
     }
     cfg = moods.get(mood, moods["curiosity_pulse"])
     chords = cfg["chords"]
@@ -305,15 +328,34 @@ def synthesize_music_bed(
         pad_r[mask] = c_wave_r * bar_env[mask]
 
     # Subtle rhythmic marimba-like pulse
-    beat_phase = (t * cfg["pulse_hz"]) % 1.0
-    beat_env = np.exp(-beat_phase * 7.0)
-    beat_freq = np.where((t * cfg["pulse_hz"]).astype(int) % 2 == 0, chords[0][0] * 0.5, chords[0][1] * 0.5)
+    pulse_hz = cfg["pulse_hz"]
+    beat_t = t * pulse_hz
+    if cfg.get("syncopate"):
+        # Push every other beat late by a 16th for a tropical lilt
+        beat_t = beat_t - 0.25 * ((beat_t.astype(int) % 2) == 1)
+    beat_phase = beat_t % 1.0
+    beat_env = np.exp(-beat_phase * float(cfg.get("decay", 7.0)))
+    beat_freq = np.where(beat_t.astype(int) % 2 == 0, chords[0][0] * 0.5, chords[0][1] * 0.5)
+    if cfg.get("bass_octave"):
+        beat_freq = np.where(beat_t.astype(int) % 2 == 0, chords[0][0] * 0.25, chords[0][2] * 0.5)
     pulse = np.sin(2 * np.pi * beat_freq * t) * beat_env * 0.35
 
+    texture = np.zeros(n, dtype=np.float64)
+    if cfg.get("shaker"):
+        rng = np.random.default_rng(7)
+        shaker_env = np.exp(-((t * pulse_hz * 2) % 1.0) * 22.0)
+        hb, ha = signal.butter(2, 5000 / (sr / 2), btype="high")
+        texture += signal.lfilter(hb, ha, rng.standard_normal(n)) * shaker_env * float(cfg["shaker"])
+    if cfg.get("drone_hz"):
+        f0 = float(cfg["drone_hz"])
+        drone = sum(np.sin(2 * np.pi * f * t) * a for f, a in ((f0, 0.5), (f0 * 1.5, 0.3), (f0 * 2, 0.25)))
+        texture += drone * (0.75 + 0.25 * np.sin(2 * np.pi * 0.18 * t)) * 0.35
+
     # Warm lowpass
-    b, a = signal.butter(2, 1600 / (sr / 2), btype="low")
-    left = signal.lfilter(b, a, pad_l * 0.5 + pulse)
-    right = signal.lfilter(b, a, pad_r * 0.5 + pulse * 0.92)
+    lp = float(cfg.get("lowpass", 1600))
+    b, a = signal.butter(2, lp / (sr / 2), btype="low")
+    left = signal.lfilter(b, a, pad_l * 0.5 + pulse) + texture
+    right = signal.lfilter(b, a, pad_r * 0.5 + pulse * 0.92) + texture * 0.95
 
     # Smooth breath drops before key reveals / ending
     drop_env = np.ones(n, dtype=np.float64)

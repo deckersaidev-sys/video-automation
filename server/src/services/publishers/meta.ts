@@ -499,7 +499,17 @@ export async function publishThreadsPost(params: {
   }
 
   if (payload.media_type === "VIDEO") {
-    await new Promise((r) => setTimeout(r, 8000));
+    for (let i = 0; i < 15; i++) {
+      await new Promise((r) => setTimeout(r, 4000));
+      const stResp = await fetch(
+        `https://graph.threads.net/v1.0/${cData.id}?fields=status,error_message&access_token=${encodeURIComponent(params.accessToken)}`
+      );
+      const stData = (await stResp.json()) as any;
+      if (stData.status === "FINISHED") break;
+      if (stData.status === "ERROR" || stData.status === "EXPIRED") {
+        return { ok: false, error: `Threads container error: ${JSON.stringify(stData)}` };
+      }
+    }
   }
 
   const pResp = await fetch(`https://graph.threads.net/v1.0/${params.threadsUserId}/threads_publish`, {

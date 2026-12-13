@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { google } from "googleapis";
 import { ChannelConfig } from "../../config.js";
 import { formatForYouTube } from "../captionSanitizer.js";
@@ -11,13 +12,28 @@ export interface PublishResult {
   error?: string;
 }
 
-function resolveMediaStream(mediaUrl: string, mediaDir: string): fs.ReadStream | null {
+export async function resolveYouTubeMediaStream(
+  mediaUrl: string,
+  mediaDir: string
+): Promise<{ stream: Readable | null; error?: string }> {
+  if (!mediaUrl) {
+    return { stream: null, error: "Media asset URL is empty" };
+  }
   if (mediaUrl.startsWith("/media/")) {
     const localPath = path.join(mediaDir, mediaUrl.replace(/^\/media\//, ""));
-    if (fs.existsSync(localPath)) return fs.createReadStream(localPath);
+    if (fs.existsSync(localPath)) return { stream: fs.createReadStream(localPath) };
   }
-  if (fs.existsSync(mediaUrl)) return fs.createReadStream(mediaUrl);
-  return null;
+  if (fs.existsSync(mediaUrl)) {
+    return { stream: fs.createReadStream(mediaUrl) };
+  }
+  if (mediaUrl.startsWith("http://") || mediaUrl.startsWith("https://")) {
+    const resp = await fetch(mediaUrl);
+    if (!resp.ok || !resp.body) {
+      return { stream: null, error: `Failed to fetch R2 media URL (${resp.status})` };
+    }
+    return { stream: Readable.fromWeb(resp.body as any) };
+  }
+  return { stream: null, error: `Media asset not accessible: ${mediaUrl}` };
 }
 
 export async function publishToYouTube(params: {
@@ -59,16 +75,9 @@ export async function publishToYouTube(params: {
     disclosure: params.job.disclosure,
   });
 
-  let mediaBody: any = resolveMediaStream(params.job.video_url, params.mediaDir);
-  if (!mediaBody && params.job.video_url.startsWith("http")) {
-    const resp = await fetch(params.job.video_url);
-    if (!resp.ok || !resp.body) {
-      return { ok: false, error: `Failed to fetch R2 video URL (${resp.status})` };
-    }
-    mediaBody = resp.body;
-  }
-  if (!mediaBody) {
-    return { ok: false, error: `Video asset not accessible: ${params.job.video_url}` };
+  const resolvedVideo = await resolveYouTubeMediaStream(params.job.video_url, params.mediaDir);
+  if (!resolvedVideo.stream) {
+    return { ok: false, error: resolvedVideo.error || `Video asset not accessible: ${params.job.video_url}` };
   }
 
   const insertRes = await yt.videos.insert({
@@ -88,7 +97,7 @@ export async function publishToYouTube(params: {
     },
     media: {
       mimeType: "video/mp4",
-      body: mediaBody,
+      body: resolvedVideo.stream,
     },
   });
 
@@ -98,9 +107,9 @@ export async function publishToYouTube(params: {
   }
 
   if (params.channel.phone_verified && params.job.cover_url) {
-    const thumbStream = resolveMediaStream(params.job.cover_url, params.mediaDir);
-    if (thumbStream) {
-      await yt.thumbnails.set({ videoId, media: { mimeType: "image/png", body: thumbStream } }).catch(() => {});
+    const resolvedThumb = await resolveYouTubeMediaStream(params.job.cover_url, params.mediaDir);
+    if (resolvedThumb.stream) {
+      await yt.thumbnails.set({ videoId, media: { mimeType: "image/png", body: resolvedThumb.stream } }).catch(() => {});
     }
   }
 

@@ -23,6 +23,7 @@ from .camera_lighting import (
     apply_transition,
     ease_in_out_cubic,
 )
+from .channel_themes import get_channel_theme
 from .config_loader import ChannelConfig, get_channel
 from .fonts import load_font
 from .motion_gfx import (
@@ -49,7 +50,7 @@ class SceneSpec:
     image_key: str
     heading: str = ""
     chapter_title: str | None = None
-    transition: TransitionKind = "whip_pan"
+    transition: TransitionKind | None = None
     z0: float = 1.06
     z1: float = 1.18
     c0: tuple[float, float] = (0.5, 0.5)
@@ -87,14 +88,7 @@ class VideoJobSpec:
 
 
 def _accent_for_channel(ch: ChannelConfig) -> tuple[int, int, int]:
-    mapping = {
-        "payoff_gold": (255, 202, 82),
-        "playful_warm": (255, 212, 74),
-        "mystery_cool": (92, 224, 246),
-        "noir_slate": (235, 108, 86),
-        "editorial_clean": (255, 194, 68),
-    }
-    return mapping.get(ch.color_lut, (255, 202, 82))
+    return get_channel_theme(ch).accent_rgb
 
 
 def _find_trigger_time(boundaries: list[dict], trigger_word: str | int, scene_start_s: float) -> float:
@@ -199,6 +193,7 @@ async def render_video_job(
     encode_preset: str = "fast",
 ) -> dict[str, Any]:
     ch = get_channel(spec.channel_slug, config_dir=config_dir)
+    theme = get_channel_theme(ch)
     is_long = spec.format == "long"
     width, height = (1920, 1080) if is_long else (1080, 1920)
     lang_short = spec.language.split("-")[0].lower()
@@ -234,12 +229,13 @@ async def render_video_job(
         _, bounds = await generate_scene_audio(sc.narration, voice, mp3_path, json_path, offline_tts=offline_tts)
         raw_dur = probe_duration(mp3_path)
         scene_dur = math.ceil((raw_dur + pad_s) * fps) / fps
+        sc_transition: TransitionKind = sc.transition or theme.default_transition  # type: ignore[assignment]
 
         # J-cut only when transition is non-hard-cut
-        j_lead = 0.0 if sc.transition == "hard_cut" else (0.12 if (idx > 0 and t_cursor > 0.25) else 0.0)
+        j_lead = 0.0 if sc_transition == "hard_cut" else (0.12 if (idx > 0 and t_cursor > 0.25) else 0.0)
         shot_start = max(0.0, t_cursor - j_lead)
 
-        # Build mid-scene punch-in beats (explicit or auto every ~2.4s snapped to word boundaries)
+        # Build mid-scene punch-in beats (explicit or auto per theme interval snapped to word boundaries)
         shot_beats: list[ShotBeat] = []
         if sc.beats:
             for b_cfg in sc.beats:
@@ -258,8 +254,8 @@ async def render_video_job(
                             angle_deg=float(b_cfg.get("angle_deg", 0.0)),
                         )
                     )
-        elif not is_long and scene_dur > 3.5:
-            rel_t = 2.4
+        elif not is_long and theme.auto_beat_interval_s > 0 and scene_dur > max(3.0, theme.auto_beat_interval_s + 1.1):
+            rel_t = theme.auto_beat_interval_s
             step_idx = 0
             while rel_t < scene_dur - 1.1:
                 target_abs = t_cursor + rel_t
@@ -272,14 +268,14 @@ async def render_video_job(
                     shot_beats.append(
                         ShotBeat(
                             at_s=b_t,
-                            zoom_delta=0.10 if step_idx % 2 == 0 else 0.17,
+                            zoom_delta=theme.beat_zoom_step if step_idx % 2 == 0 else round(theme.beat_zoom_step * 1.7, 3),
                             cx_offset=0.0 if step_idx % 2 == 0 else (0.02 if idx % 2 == 0 else -0.02),
                             cy_offset=-0.02 if step_idx % 2 == 0 else -0.03,
-                            angle_deg=0.6 if step_idx % 2 == 0 else -0.6,
+                            angle_deg=theme.beat_angle_deg if step_idx % 2 == 0 else -theme.beat_angle_deg,
                         )
                     )
                 step_idx += 1
-                rel_t += 2.4
+                rel_t += theme.auto_beat_interval_s
 
         shot_beats.sort(key=lambda b: b.at_s)
         dedup_beats: list[ShotBeat] = []
@@ -296,8 +292,9 @@ async def render_video_job(
             z1=sc.z1,
             c0=sc.c0,
             c1=sc.c1,
-            transition=sc.transition,
+            transition=sc_transition,
             parallax=sc.parallax,
+            handheld_amp=0.004 * theme.handheld_amp,
             lut=sc.lut or ch.color_lut,
             particle_vy=-10.0 if idx % 2 == 0 else 8.0,
             beats=dedup_beats,
@@ -305,7 +302,7 @@ async def render_video_job(
         shots.append(shot)
 
         if idx > 0:
-            if sc.transition == "hard_cut":
+            if sc_transition == "hard_cut":
                 sfx_events.append(SfxEvent("cut_tick", shot_start, gain=0.26))
             else:
                 sfx_events.append(SfxEvent("whoosh", max(0.0, shot_start - 0.10), gain=0.34))
@@ -375,6 +372,7 @@ async def render_video_job(
         script=script,
         accent_rgb=accent,
         center_y_pct=spec.caption_y_pct,
+        theme=theme,
     )
     hook_preset = spec.hook_preset or ch.hook_preset
     hook_banner_txt = spec.hook_banner or (spec.scenes[0].heading if spec.scenes else spec.title)
@@ -405,7 +403,20 @@ async def render_video_job(
                 frame = apply_transition(frame, nxt_frame, prog, nxt_shot.transition)
 
         lut_name = cur_shot.lut or ch.color_lut
-        frame = apply_atmosphere(frame, rig, t_s, 1.0 / fps, lut_name=lut_name, particle_vy=cur_shot.particle_vy)
+        frame = apply_atmosphere(
+            frame,
+            rig,
+            t_s,
+            1.0 / fps,
+            lut_name=lut_name,
+            particle_vy=cur_shot.particle_vy,
+            use_rays=theme.use_rays,
+            use_particles=theme.use_particles,
+            particle_rgb=theme.particle_rgb,
+            particle_count=theme.particle_count,
+            grain_boost=theme.grain_boost,
+            vignette_strength=theme.vignette_strength,
+        )
 
         # Hook Catch Engine (0.0s - 2.35s)
         if t_s <= 2.35:
@@ -423,7 +434,7 @@ async def render_video_job(
                 frame = cap_engine.draw_hook_banner_text(frame, hook_banner_txt, t_s)
 
         # Continuous full-video progress bar (0% -> 100%)
-        if (spec.progress_bar == "full" and not is_long) or spec.progress_bar == "always":
+        if (spec.progress_bar == "full" and theme.progress_bar_default == "full" and not is_long) or spec.progress_bar == "always":
             pb_rgba = render_progress_bar(width, height, t_s / max(0.01, total_dur), accent_norm)
             frame = composite_rgba(frame, pb_rgba)
 
@@ -476,7 +487,7 @@ async def render_video_job(
     master_audio_mix(
         scenes_meta,
         sfx_events,
-        ch.music_mood,
+        ch.music_mood or theme.music_mood,
         total_dur,
         master_audio,
         work_dir / "audio_tmp",
@@ -587,6 +598,7 @@ async def render_video_job(
         "file": dest_mp4.name,
         "duration_seconds": round(probe_duration(dest_mp4), 3),
         "style": spec.style_family or ch.style_archetype,
+        "theme": theme.to_report(),
         "hook_preset": hook_preset,
         "voice": voice,
         "title": spec.title,

@@ -208,13 +208,16 @@ class CaptionRenderer:
         script: str | None = None,
         accent_rgb: tuple[int, int, int] = (255, 206, 84),
         center_y_pct: float | None = None,
+        theme=None,
     ):
         self.w = width
         self.h = height
         self.language = language
         self.preset = preset
         self.script = script
-        self.accent_rgb = accent_rgb
+        self.theme = theme
+        self.caption_style = getattr(theme, "caption_style", "glass_pill") if theme is not None else "glass_pill"
+        self.accent_rgb = tuple(theme.accent_rgb) if theme is not None else accent_rgb
         self.is_vertical = height > width
         self.base_size = 64 if self.is_vertical else 56
         self.safe_max_w = int(width * (0.78 if self.is_vertical else 0.72))
@@ -239,9 +242,9 @@ class CaptionRenderer:
         if active_idx == -1 and phrase.words and t_s >= phrase.words[-1].start_s:
             active_idx = len(phrase.words) - 1
 
-        # Cache per (phrase text, active word index, keyword mask, vertical)
+        # Cache per (phrase text, active word index, keyword mask, vertical, style)
         kw_mask = tuple(w.is_keyword for w in phrase.words)
-        cache_key = (phrase.full_phrase, active_idx, kw_mask, self.is_vertical)
+        cache_key = (phrase.full_phrase, active_idx, kw_mask, self.is_vertical, self.caption_style)
         if cache_key in self._phrase_cache:
             return self._phrase_cache[cache_key]
 
@@ -256,18 +259,27 @@ class CaptionRenderer:
             size -= 4
             font = self._font(size)
 
+        style = self.caption_style
         space_w = dummy.textlength(" ", font=font)
         word_widths = [dummy.textlength(wd, font=font) for wd in words_display]
         total_w = sum(word_widths) + space_w * max(0, len(words_display) - 1)
         pad_x, pad_y = (28, 16) if self.is_vertical else (32, 20)
-        box_w = int(total_w + pad_x * 2)
+        stripe_w = 0
+        if style == "noir_bar":
+            stripe_w = 8
+            pad_x += 6
+        elif style == "warm_storybook":
+            pad_x += 20
+        box_w = int(total_w + pad_x * 2 + stripe_w)
         box_h = int(size * 1.40 + pad_y * 2)
+        shadow_dy = 5 if style == "comic_outline" else 0
 
-        panel = Image.new("RGBA", (box_w, box_h), (0, 0, 0, 0))
+        panel = Image.new("RGBA", (box_w, box_h + shadow_dy), (0, 0, 0, 0))
         d = ImageDraw.Draw(panel)
-        d.rounded_rectangle((0, 0, box_w - 1, box_h - 1), radius=20, fill=(10, 14, 22, 205))
+        self._draw_panel(d, box_w, box_h)
 
-        cur_x = float(pad_x)
+        stroke_rgb = tuple(self.theme.stroke_fill_rgb) if self.theme is not None else (8, 10, 16)
+        cur_x = float(pad_x + stripe_w)
         text_y = float(pad_y + size * 0.12)
         for i, wd in enumerate(words_display):
             wt = phrase.words[i]
@@ -281,18 +293,62 @@ class CaptionRenderer:
             else:
                 fill = (224, 230, 240)
                 stroke_w = 4
+            if style == "comic_outline":
+                stroke_w = 8 if (is_active or wt.is_keyword) else 7
+                d.text((cur_x, text_y + shadow_dy), wd, font=font, fill=stroke_rgb + (170,),
+                       stroke_width=stroke_w, stroke_fill=stroke_rgb + (170,))
+            elif style == "editorial_minimal":
+                stroke_w = max(2, stroke_w - 2)
             d.text(
                 (cur_x, text_y),
                 wd,
                 font=font,
                 fill=fill + (255,),
                 stroke_width=stroke_w,
-                stroke_fill=(8, 10, 16, 245),
+                stroke_fill=stroke_rgb + (245,),
             )
             cur_x += word_widths[i] + space_w
 
         self._phrase_cache[cache_key] = panel
         return panel
+
+    def _draw_panel(self, d: ImageDraw.ImageDraw, box_w: int, box_h: int) -> None:
+        """Draw the caption backing panel for the active channel caption style."""
+        style = self.caption_style
+        th = self.theme
+        if th is None or style == "glass_pill":
+            fill = tuple(th.panel_rgba) if th is not None else (10, 14, 22, 205)
+            radius = th.panel_radius if th is not None else 20
+            d.rounded_rectangle((0, 0, box_w - 1, box_h - 1), radius=radius, fill=fill)
+            return
+        fill = tuple(th.panel_rgba)
+        border = tuple(th.panel_border_rgba)
+        accent = tuple(self.accent_rgb)
+        if style == "comic_outline":
+            return  # no panel: heavy outline + drop shadow carry legibility
+        if style == "noir_bar":
+            d.rectangle((0, 0, box_w - 1, box_h - 1), fill=fill)
+            d.rectangle((0, 0, 7, box_h - 1), fill=accent + (255,))
+            return
+        if style == "tech_frame":
+            r = th.panel_radius
+            d.rounded_rectangle((0, 0, box_w - 1, box_h - 1), radius=r, fill=fill, outline=border, width=1)
+            L, wdt = 22, 4
+            for (x0, y0, sx, sy) in ((0, 0, 1, 1), (box_w - 1, 0, -1, 1), (0, box_h - 1, 1, -1), (box_w - 1, box_h - 1, -1, -1)):
+                d.line([(x0, y0 + sy * L), (x0, y0), (x0 + sx * L, y0)], fill=accent + (255,), width=wdt)
+            return
+        if style == "warm_storybook":
+            notch = max(10, box_h // 5)
+            poly = [(0, 0), (box_w - 1, 0), (box_w - 1 - notch, box_h // 2), (box_w - 1, box_h - 1),
+                    (0, box_h - 1), (notch, box_h // 2)]
+            d.polygon(poly, fill=fill)
+            d.line(poly + [poly[0]], fill=border if border[3] else accent + (200,), width=2)
+            return
+        if style == "editorial_minimal":
+            d.rounded_rectangle((0, 0, box_w - 1, box_h - 1), radius=th.panel_radius, fill=fill)
+            d.rectangle((0, box_h - 4, box_w - 1, box_h - 1), fill=accent + (230,))
+            return
+        d.rounded_rectangle((0, 0, box_w - 1, box_h - 1), radius=20, fill=fill)
 
     def _composite_slice(self, frame_rgb: np.ndarray, overlay: Image.Image, x: int, y: int) -> np.ndarray:
         oh, ow = overlay.height, overlay.width

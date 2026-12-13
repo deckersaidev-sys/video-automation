@@ -11,6 +11,7 @@ import { approveJobManually, registerAndEvaluateJob, scheduleJobDestinations } f
 import { formatForYouTube, sanitizeForFacebook } from "../src/services/captionSanitizer.js";
 import { decryptToken } from "../src/services/oauthMonitor.js";
 import { publishFacebookReel, publishInstagramReel, publishThreadsPost } from "../src/services/publishers/meta.js";
+import { resolveYouTubeMediaStream } from "../src/services/publishers/youtube.js";
 import { runQueueTick } from "../src/services/queueWorker.js";
 import {
   evaluateR2CleanupPlan,
@@ -1588,5 +1589,36 @@ test("Meta /connect with long-lived exchange resolves IG via direct page fallbac
     else process.env.META_APP_SECRET = prevAppSecret;
     await app.close();
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("resolveYouTubeMediaStream converts HTTPS Web ReadableStream into a pipeable Node Readable stream", async () => {
+  const origFetch = globalThis.fetch;
+  const payloadBytes = Buffer.from("fake-mp4-r2-stream-bytes-0123456789");
+
+  globalThis.fetch = (async () => {
+    const webStream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(payloadBytes.subarray(0, 12));
+        controller.enqueue(payloadBytes.subarray(12));
+        controller.close();
+      },
+    });
+    return new Response(webStream, { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    const resolved = await resolveYouTubeMediaStream("https://pub.example.r2.dev/jobs/ep1/video.mp4", os.tmpdir());
+    assert.equal(resolved.error, undefined);
+    assert.ok(resolved.stream);
+    assert.equal(typeof (resolved.stream as any).pipe, "function");
+
+    const chunks: Buffer[] = [];
+    for await (const chunk of resolved.stream) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    assert.deepEqual(Buffer.concat(chunks), payloadBytes);
+  } finally {
+    globalThis.fetch = origFetch;
   }
 });

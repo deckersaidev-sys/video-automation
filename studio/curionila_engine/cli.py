@@ -9,6 +9,7 @@ from pathlib import Path
 from PIL import Image
 
 from .bridge_longform import generate_companion_shorts
+from .channel_themes import get_channel_theme
 from .config_loader import ChannelConfig, get_channel, load_channels, load_experiments, load_playbook
 from .covers import bake_hook_intro, generate_hook_title_rgba, generate_longform_ab_thumbnails, generate_short_cover
 from .polls_pack import generate_poll_pack
@@ -27,6 +28,7 @@ def _build_channel_brief(slug: str | None, config_dir: Path | None = None) -> di
     pb_channels = pb.get("channels") or {}
     if slug:
         ch = get_channel(slug, config_dir=config_dir)
+        theme = get_channel_theme(ch)
         exps = load_experiments(config_dir=config_dir)
         lang_short = ch.language.split("-")[0].lower()
         voice = ch.voices.get(lang_short) or next(iter(ch.voices.values()), "")
@@ -48,6 +50,9 @@ def _build_channel_brief(slug: str | None, config_dir: Path | None = None) -> di
             "voice": voice,
             "voices": ch.voices,
             "style_archetype": ch.style_archetype,
+            "caption_style": theme.caption_style,
+            "beat_interval_s": theme.auto_beat_interval_s,
+            "art_direction": theme.art_prompt_direction,
             "typography": ch.typography,
             "color_lut": ch.color_lut,
             "music_mood": ch.music_mood,

@@ -271,6 +271,24 @@ def apply_transition(img_a: np.ndarray, img_b: np.ndarray, progress: float, kind
     return cv2.addWeighted(img_a, 1.0 - p, img_b, p, 0)
 
 
+def _scaled_buffers(cache: CameraRigCache, vignette_strength: float, grain_boost: float):
+    """Return (vig_hook, vig_full, grain) scaled for a theme, cached on the rig."""
+    store = cache.__dict__.setdefault("_theme_buffers", {})
+    key = (round(vignette_strength, 3), round(grain_boost, 3))
+    if key not in store:
+        def _vig(v: np.ndarray) -> np.ndarray:
+            if abs(vignette_strength - 1.0) < 1e-3:
+                return v
+            dark = (255.0 - v.astype(np.float32)) * vignette_strength
+            return np.clip(255.0 - dark, 0, 255).astype(np.uint8)
+
+        grain = cache.grain_u8
+        if abs(grain_boost - 1.0) >= 1e-3:
+            grain = np.clip(cache.grain_u8.astype(np.float32) * grain_boost, 0, 255).astype(np.uint8)
+        store[key] = (_vig(cache.vig_u8_hook), _vig(cache.vig_u8_full), grain)
+    return store[key]
+
+
 def apply_atmosphere(
     rgb: np.ndarray,
     cache: CameraRigCache,
@@ -278,27 +296,40 @@ def apply_atmosphere(
     dt: float,
     lut_name: str,
     particle_vy: float = -10.0,
+    *,
+    use_rays: bool = True,
+    use_particles: bool = True,
+    particle_rgb: tuple[int, int, int] = (255, 236, 200),
+    particle_count: int | None = None,
+    grain_boost: float = 1.0,
+    vignette_strength: float = 1.0,
 ) -> np.ndarray:
     # 1. C++ LUT (<2ms)
     out = apply_color_lut(rgb, lut_name)
 
     # 2. C++ Volumetric rays sweep
-    off = int((t_s * 24) % cache.w)
-    out = cv2.add(out, cache.rays_u8[:, off : off + cache.w])
+    if use_rays:
+        off = int((t_s * 24) % cache.w)
+        out = cv2.add(out, cache.rays_u8[:, off : off + cache.w])
 
     # 3. Fast bokeh particles directly onto uint8 buffer
     cache.particles_xy[:, 1] = (cache.particles_xy[:, 1] + particle_vy * dt * cache.particles_spd) % cache.h
     cache.particles_xy[:, 0] = (cache.particles_xy[:, 0] + 6.0 * dt * np.sin(t_s * 0.7 + cache.particles_phase)) % cache.w
-    for idx in range(len(cache.particles_xy)):
+    n_particles = len(cache.particles_xy) if particle_count is None else max(0, min(int(particle_count), len(cache.particles_xy)))
+    if not use_particles:
+        n_particles = 0
+    color = tuple(int(c) for c in particle_rgb)
+    for idx in range(n_particles):
         px = int(cache.particles_xy[idx, 0])
         py = int(cache.particles_xy[idx, 1])
         rad = max(1, int(round(cache.particles_rad[idx])))
         intensity = int(46 * cache.particles_spd[idx] * (0.6 + 0.4 * math.sin(t_s * 2.1 + cache.particles_phase[idx])))
         if intensity > 4:
-            cv2.circle(out, (px, py), rad, (255, 236, 200), 1 if rad <= 2 else -1, lineType=cv2.LINE_AA)
+            cv2.circle(out, (px, py), rad, color, 1 if rad <= 2 else -1, lineType=cv2.LINE_AA)
 
-    # 4. C++ integer vignette & subtle grain
-    vig_u8 = cache.vig_u8_hook if t_s < 0.5 else cache.vig_u8_full
+    # 4. C++ integer vignette & subtle grain (theme-scaled)
+    vig_hook, vig_full, grain = _scaled_buffers(cache, vignette_strength, grain_boost)
+    vig_u8 = vig_hook if t_s < 0.5 else vig_full
     out = cv2.multiply(out, vig_u8, scale=1.0 / 255.0)
-    out = cv2.add(out, cache.grain_u8)
+    out = cv2.add(out, grain)
     return out

@@ -382,7 +382,7 @@
       "style_archetype": "vibrant-tropical-flat",
       "typography": "bold_grotesk",
       "color_lut": "playful_warm",
-      "music_mood": "curiosity_pulse",
+      "music_mood": "tropical_pulse",
       "hook_preset": "instant_action_punch",
       "destinations": {
         "youtube": {
@@ -772,7 +772,7 @@
       "style_archetype": "3d-world-2d-stickman",
       "typography": "comic_impact",
       "color_lut": "playful_warm",
-      "music_mood": "curiosity_pulse",
+      "music_mood": "comic_bounce",
       "hook_preset": "instant_action_punch",
       "destinations": {
         "youtube": {
@@ -1200,7 +1200,7 @@
       "style_archetype": "devanagari-folk-pop",
       "typography": "devanagari_bold",
       "color_lut": "payoff_gold",
-      "music_mood": "curiosity_pulse",
+      "music_mood": "warm_folk",
       "hook_preset": "question_banner",
       "destinations": {
         "youtube": {
