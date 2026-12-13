@@ -1,0 +1,11 @@
+{
+  "name": "curionila-studio",
+  "private": true,
+  "workspaces": ["server"],
+  "engines": {
+    "node": "22.x"
+  },
+  "scripts": {
+    "build": "npm run build --workspace server"
+  }
+}
