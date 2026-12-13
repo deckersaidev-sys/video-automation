@@ -13,7 +13,7 @@ import { runQueueTick } from "./services/queueWorker.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-export function buildServer(overrides: { dbPath?: string; mediaDir?: string; dryRun?: boolean; enableCron?: boolean } = {}) {
+export function buildServer(overrides: { dbPath?: string; mediaDir?: string; dryRun?: boolean; enableCron?: boolean; studioApiSecret?: string } = {}) {
   const configs = loadConfigs();
   const baseEnv = getEnvConfig();
   const env = {
@@ -21,12 +21,13 @@ export function buildServer(overrides: { dbPath?: string; mediaDir?: string; dry
     dbPath: overrides.dbPath ?? baseEnv.dbPath,
     mediaDir: overrides.mediaDir ?? baseEnv.mediaDir,
     dryRun: overrides.dryRun ?? baseEnv.dryRun,
+    studioApiSecret: overrides.studioApiSecret ?? baseEnv.studioApiSecret,
   };
 
   fs.mkdirSync(env.mediaDir, { recursive: true });
   const db = openDatabase(env.dbPath, configs);
 
-  const app = Fastify({ logger: false });
+  const app = Fastify({ logger: false, trustProxy: true });
   app.register(fastifyMultipart, { limits: { fileSize: 1024 * 1024 * 1024 } });
 
   // Serve rendered local media when R2 is not configured

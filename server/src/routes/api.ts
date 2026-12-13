@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { FastifyInstance } from "fastify";
 import { google } from "googleapis";
 import { z } from "zod";
@@ -47,13 +48,24 @@ export function registerApiRoutes(
   configs: AppConfigs,
   env: EnvConfig
 ): void {
-  // Optional shared secret guard on mutating /api endpoints
+  // Timing-safe shared secret guard across /api routes when STUDIO_API_SECRET is configured
   app.addHook("onRequest", async (req, reply) => {
     if (!env.studioApiSecret) return;
-    if (!req.url.startsWith("/api") || req.method === "GET") return;
-    const provided = req.headers["x-studio-secret"];
-    if (provided !== env.studioApiSecret) {
-      return reply.code(401).send({ error: "Unauthorized: invalid x-studio-secret" });
+    const pathname = req.url.split("?")[0];
+    if (!pathname.startsWith("/api")) return;
+    if (pathname === "/api/health" || pathname === "/api/oauth/google/callback") return;
+
+    const provided = typeof req.headers["x-studio-secret"] === "string" ? req.headers["x-studio-secret"] : "";
+    const expectedBuf = Buffer.from(env.studioApiSecret, "utf8");
+    const providedBuf = Buffer.from(provided, "utf8");
+    const ok =
+      expectedBuf.length === providedBuf.length &&
+      crypto.timingSafeEqual(expectedBuf, providedBuf);
+    if (!ok) {
+      return reply.code(401).send({
+        error: "Unauthorized: valid x-studio-secret required",
+        auth_required: true,
+      });
     }
   });
 
@@ -65,6 +77,7 @@ export function registerApiRoutes(
     return {
       ok: true,
       dry_run: env.dryRun,
+      auth_protected: Boolean(env.studioApiSecret),
       global_pause: getGlobalPause(db),
       channels_count: chCount,
       pending_review_count: pendingCount,

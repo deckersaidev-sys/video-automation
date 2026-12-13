@@ -28,16 +28,17 @@ DRY_RUN=true node dist/index.js
 # Open http://localhost:4007
 ```
 
-### 3. Deploy Anywhere (Single Persistent Node Container — No VPS Required)
-Deploy the root `Dockerfile` directly to **Railway**, **Render**, **Fly.io**, or **DigitalOcean/Hetzner** via `docker compose up -d`:
-1. Copy `.env.example` to `.env` and set `STUDIO_API_SECRET` and `TOKEN_ENCRYPTION_KEY`.
-2. **Cloudflare R2** (free tier): add your `curionila-media` bucket keys so Instagram/Facebook/Threads can fetch public HTTPS MP4 URLs.
-3. **Free Official OAuth Credentials**:
-   - **YouTube (all 12 channels):** Create a free Google Cloud project, enable **YouTube Data API v3** & **YouTube Analytics API**, add `${PUBLIC_BASE_URL}/api/oauth/google/callback` as redirect URI, set `GOOGLE_CLIENT_ID` & `GOOGLE_CLIENT_SECRET`, and click **Connect** in the Channels tab.
+### 3. Deploy to `https://studio.vantalume.com` (or Any Persistent Node Host)
+This repo includes [DEPLOY_VANTALUME.md](./DEPLOY_VANTALUME.md), [Caddyfile](./Caddyfile), and [docker-compose.prod.yml](./docker-compose.prod.yml) pre-configured for **`https://studio.vantalume.com`** (automatic Let's Encrypt HTTPS) and **`https://media.vantalume.com`** (Cloudflare R2 public media):
+1. Copy `.env.example` to `.env`, set strong `STUDIO_API_SECRET` and `TOKEN_ENCRYPTION_KEY`, and verify `PUBLIC_BASE_URL=https://studio.vantalume.com`.
+2. Deploy with `docker compose -f docker-compose.prod.yml up -d --build` on any VPS (Hostinger KVM, $0 Oracle Always Free VM, Hetzner) — or deploy the root `Dockerfile` on **Railway**, **Render**, or **Fly.io** and point your `vantalume.com` DNS record in Hostinger.
+3. **Cloudflare R2** (free tier): add your `curionila-media` bucket keys (`R2_PUBLIC_BASE_URL=https://media.vantalume.com`) so Instagram/Facebook/Threads can fetch public HTTPS MP4 URLs.
+4. **Free Official OAuth Credentials**:
+   - **YouTube (all 12 channels):** Create a free Google Cloud project, enable **YouTube Data API v3** & **YouTube Analytics API**, add `https://studio.vantalume.com/api/oauth/google/callback` (`${PUBLIC_BASE_URL}/api/oauth/google/callback`) as redirect URI, set `GOOGLE_CLIENT_ID` & `GOOGLE_CLIENT_SECRET`, and click **Connect** in the Channels tab.
    - **Instagram, Facebook & Threads (own accounts):** Create a free Meta Business App in Standard Access (Development Mode — add `@curio_nila` as Tester), add tokens under Channels & OAuth.
    - **Bluesky:** Generate a free App Password for `@curio3dlab.bsky.social` and set `BLUESKY_HANDLE` + `BLUESKY_APP_PASSWORD`.
    - **TikTok:** Because unaudited TikTok developer apps are restricted to private/sandbox caps, TikTok items land in the **Polls & TikTok Drawer** tab paced at `1/day` with 1-click MP4 download & caption copy.
-4. Start with `DRY_RUN=true` or `approval_mode: "ramp"` (`human_verify_first_n: 3`). Once 3 uploads per channel verify cleanly, switch `DRY_RUN=false` and subsequent QA-passed jobs will auto-schedule cleanly!
+5. Start with `DRY_RUN=true` and `approval_mode: "ramp"` (`human_verify_first_n: 3`). Once 3 uploads per channel verify cleanly, switch `DRY_RUN=false` and subsequent QA-passed jobs will auto-schedule cleanly!
 
 ## Using `/schedule` in Antigravity
 Once live, use Antigravity's `/schedule` command with prompts such as:

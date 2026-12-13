@@ -29,14 +29,49 @@ function toast(msg) {
   }, 3200);
 }
 
+const STUDIO_SECRET_KEY = "curionila_studio_secret";
+
+function getStudioSecret() {
+  try {
+    return localStorage.getItem(STUDIO_SECRET_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+function setStudioSecret(val) {
+  try {
+    if (val) localStorage.setItem(STUDIO_SECRET_KEY, val);
+    else localStorage.removeItem(STUDIO_SECRET_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function openAuthModal() {
+  const dlg = document.getElementById("auth-modal");
+  if (dlg && !dlg.open) {
+    dlg.showModal();
+  }
+}
+
 async function api(url, opts = {}) {
   const headers = { ...(opts.headers || {}) };
+  const secret = getStudioSecret();
+  if (secret) {
+    headers["x-studio-secret"] = secret;
+  }
   if (opts.body && typeof opts.body !== "string") {
     headers["Content-Type"] = "application/json";
     opts.body = JSON.stringify(opts.body);
   }
   const resp = await fetch(url, { ...opts, headers });
   const data = await resp.json().catch(() => ({}));
+  if (resp.status === 401) {
+    setStudioSecret("");
+    openAuthModal();
+    throw new Error("Studio locked — enter STUDIO_API_SECRET");
+  }
   if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
   return data;
 }
@@ -71,6 +106,11 @@ function renderTopStatus() {
   const pauseBtn = document.getElementById("global-pause-btn");
   pauseBtn.textContent = h.global_pause ? "Resume Publishing (PAUSED)" : "Pause All Publishing";
   pauseBtn.className = `btn ${h.global_pause ? "btn-danger" : "btn-warning"}`;
+
+  const lockBtn = document.getElementById("lock-studio-btn");
+  if (lockBtn) {
+    lockBtn.hidden = !h.auth_protected;
+  }
 
   document.getElementById("stat-pending").textContent = String(h.pending_review_count ?? 0);
   document.getElementById("badge-review").textContent = String(h.pending_review_count ?? 0);
@@ -549,6 +589,28 @@ document.addEventListener("DOMContentLoaded", () => {
   setupTabs();
   document.getElementById("modal-close").addEventListener("click", () => document.getElementById("sheet-modal").close());
   document.getElementById("filter-job-status").addEventListener("change", renderJobs);
+
+  document.getElementById("auth-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const input = document.getElementById("studio-secret-input");
+    const secret = input.value.trim();
+    if (!secret) return;
+    setStudioSecret(secret);
+    input.value = "";
+    document.getElementById("auth-modal").close();
+    try {
+      await refreshAll();
+      toast("Studio unlocked");
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+
+  document.getElementById("lock-studio-btn").addEventListener("click", () => {
+    setStudioSecret("");
+    openAuthModal();
+    toast("Studio locked");
+  });
 
   document.getElementById("global-pause-btn").addEventListener("click", async () => {
     const next = !state.health?.global_pause;

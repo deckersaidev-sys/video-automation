@@ -22,6 +22,7 @@
         <span id="dry-run-badge" class="status-tag">Checking mode...</span>
         <button id="worker-tick-btn" class="btn btn-secondary" type="button">Run Worker Tick</button>
         <button id="global-pause-btn" class="btn btn-warning" type="button">Pause All Publishing</button>
+        <button id="lock-studio-btn" class="btn btn-secondary" type="button" hidden>Lock</button>
       </div>
     </div>
 
@@ -205,6 +206,17 @@
       <button id="modal-close" class="btn btn-secondary" type="button">Close</button>
     </div>
     <img id="modal-img" alt="QA visual inspection sheet" />
+  </dialog>
+
+  <dialog id="auth-modal" class="modal">
+    <div class="modal-head">
+      <strong>Unlock CurioNila Studio</strong>
+    </div>
+    <form id="auth-form" style="display:flex;flex-direction:column;gap:12px;padding:16px;">
+      <p class="panel-desc" style="margin:0;">Enter your <code>STUDIO_API_SECRET</code> to access this studio server.</p>
+      <input id="studio-secret-input" type="password" autocomplete="current-password" placeholder="STUDIO_API_SECRET" required style="padding:10px;border:1px solid #d4cfc7;border-radius:8px;" />
+      <button class="btn btn-primary" type="submit">Unlock Studio</button>
+    </form>
   </dialog>
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>

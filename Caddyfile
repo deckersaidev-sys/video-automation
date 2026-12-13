@@ -1,0 +1,7 @@
+{$STUDIO_DOMAIN:studio.vantalume.com} {
+	encode zstd gzip
+	request_body {
+		max_size 1GB
+	}
+	reverse_proxy curionila-studio:4007
+}

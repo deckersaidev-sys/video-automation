@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { loadConfigs } from "../src/config.js";
 import { openDatabase, setGlobalPause } from "../src/db/database.js";
+import { buildServer } from "../src/index.js";
 import { approveJobManually, registerAndEvaluateJob } from "../src/services/approvalRamp.js";
 import { formatForYouTube, sanitizeForFacebook } from "../src/services/captionSanitizer.js";
 import { runQueueTick } from "../src/services/queueWorker.js";
@@ -417,3 +418,45 @@ test("Anti-burst Catch-Up reschedules overdue jobs to spaced legal future slots"
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("STUDIO_API_SECRET protects /api routes while leaving /api/health and OAuth callback reachable", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "curionila-auth-"));
+  const { app } = buildServer({
+    dbPath: path.join(dir, "auth.sqlite"),
+    mediaDir: path.join(dir, "media"),
+    dryRun: true,
+    enableCron: false,
+    studioApiSecret: "super-secret-test-key",
+  });
+  try {
+    const healthRes = await app.inject({ method: "GET", url: "/api/health" });
+    assert.equal(healthRes.statusCode, 200);
+    assert.equal(healthRes.json().auth_protected, true);
+
+    const noAuth = await app.inject({ method: "GET", url: "/api/channels" });
+    assert.equal(noAuth.statusCode, 401);
+
+    const badAuth = await app.inject({
+      method: "GET",
+      url: "/api/channels",
+      headers: { "x-studio-secret": "wrong-secret" },
+    });
+    assert.equal(badAuth.statusCode, 401);
+
+    const okAuth = await app.inject({
+      method: "GET",
+      url: "/api/channels",
+      headers: { "x-studio-secret": "super-secret-test-key" },
+    });
+    assert.equal(okAuth.statusCode, 200);
+    assert.equal(okAuth.json().channels.length, 12);
+
+    const oauthCb = await app.inject({ method: "GET", url: "/api/oauth/google/callback" });
+    assert.notEqual(oauthCb.statusCode, 401);
+    assert.equal(oauthCb.statusCode, 400);
+  } finally {
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
