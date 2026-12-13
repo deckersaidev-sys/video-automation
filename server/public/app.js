@@ -86,6 +86,8 @@ function setupTabs() {
   tabs.forEach((btn) => {
     btn.addEventListener("click", () => {
       const target = btn.dataset.tab;
+      if (window.location.hash !== "#" + target) window.history.replaceState(null, "", "#" + target);
+      tabs.forEach(tab => { if (tab === btn) tab.setAttribute("aria-current", "page"); else tab.removeAttribute("aria-current"); });
       tabs.forEach((b) => b.classList.toggle("active", b === btn));
       document.querySelectorAll(".tab-panel").forEach((p) => {
         p.classList.toggle("active", p.id === `panel-${target}`);
@@ -353,10 +355,48 @@ async function refreshLiveR2Quota({ silent = false } = {}) {
   }
 }
 
+function updateChannelFilter(id) {
+  const select = document.getElementById(id);
+  const previous = select.value;
+  select.innerHTML = '<option value="">All channels</option>' + state.channels
+    .map(channel => `<option value="${esc(channel.slug)}">${esc(channel.brand_name)}</option>`).join("");
+  if (previous && state.channels.some(channel => channel.slug === previous)) select.value = previous;
+}
+
+function scheduleStateLabel(row) {
+  if (row.state === "publishing" && Date.now() - Date.parse(row.updated_at || "") > 30 * 60 * 1000) {
+    return "Check platform before retrying";
+  }
+  if (row.platform === "tiktok" && row.state === "published" && !row.live_url) return "Uploaded manually (no link)";
+  return row.state;
+}
+
+function externalWebLink(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && !url.username && !url.password ? url.href : "";
+  } catch {
+    return "";
+  }
+}
+
+function displayScheduleTime(value, timezone) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "Not available";
+  if (timezone === "utc") return date.toISOString().slice(0, 16).replace("T", " ") + " UTC";
+  return new Intl.DateTimeFormat(undefined, {
+    month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
+  }).format(date);
+}
+
+
 function renderJobs() {
   const filter = document.getElementById("filter-job-status").value;
   const list = document.getElementById("jobs-list");
-  const filtered = filter ? state.jobs.filter((j) => j.status === filter) : state.jobs;
+  const channel = document.getElementById("filter-job-channel").value;
+  const title = document.getElementById("filter-job-search").value.trim().toLowerCase();
+  const filtered = state.jobs.filter(job => (!filter || job.status === filter)
+    && (!channel || job.channel_slug === channel) && (!title || String(job.title || "").toLowerCase().includes(title)));
   if (filtered.length === 0) {
     list.innerHTML = `<article class="card"><p class="panel-desc">No video jobs match this filter yet. Render and submit a job via the CLI or Antigravity studio skill.</p></article>`;
     return;
@@ -462,15 +502,22 @@ function renderJobs() {
 
 function renderCalendar() {
   const wrap = document.getElementById("calendar-list");
-  if (state.calendar.length === 0) {
-    wrap.innerHTML = `<p style="padding:16px;" class="panel-desc">No scheduled posts yet.</p>`;
+  const channel = document.getElementById("filter-calendar-channel").value;
+  const postState = document.getElementById("filter-calendar-state").value;
+  const timezone = document.getElementById("filter-calendar-timezone").value;
+  const search = document.getElementById("filter-calendar-search").value.trim().toLowerCase();
+  const rows = state.calendar.filter(row => (!channel || row.channel_slug === channel)
+    && (!postState || row.state === postState)
+    && (!search || [row.title, row.platform, row.brand_name].join(" ").toLowerCase().includes(search)));
+  if (rows.length === 0) {
+    wrap.innerHTML = `<p style="padding:16px;" class="panel-desc">No scheduled posts match these filters.</p>`;
     return;
   }
   wrap.innerHTML = `
     <table>
       <thead>
         <tr>
-          <th>Publish (UTC)</th>
+          <th>Publish (${timezone === "local" ? "local time" : "UTC"})</th>
           <th>Channel</th>
           <th>Platform</th>
           <th>Format</th>
@@ -479,18 +526,18 @@ function renderCalendar() {
         </tr>
       </thead>
       <tbody>
-        ${state.calendar
+        ${rows
           .map(
             (row) => `
           <tr>
-            <td><code>${esc(row.publish_at.slice(0, 16).replace("T", " "))}Z</code></td>
+            <td><code>${esc(displayScheduleTime(row.publish_at, timezone))}</code></td>
             <td>${esc(row.brand_name)}</td>
             <td><span class="status-tag">${esc(row.platform)}</span></td>
             <td>${row.format === "long" ? "16:9 Long" : "9:16 Short"}</td>
             <td>${esc(row.title)}</td>
             <td>
-              <span class="status-tag ${row.state === "published" ? "status-ok" : row.state === "failed" ? "status-bad" : "status-warn"}">${esc(row.state)}</span>
-              ${row.live_url ? ` <a href="${esc(row.live_url)}" target="_blank" rel="noopener">View</a>` : ""}
+              <span class="status-tag ${row.state === "published" ? "status-ok" : row.state === "failed" ? "status-bad" : "status-warn"}">${esc(scheduleStateLabel(row))}</span>
+              ${externalWebLink(row.live_url) ? ` <a href="${esc(externalWebLink(row.live_url))}" target="_blank" rel="noopener noreferrer">View</a>` : ""}
               ${row.error_message ? `<div style="color:var(--red);font-size:0.78rem;">${esc(row.error_message)}</div>` : ""}
             </td>
           </tr>`
@@ -659,7 +706,7 @@ function renderPollsAndTikTok() {
           <div class="meta-row">
             <span class="status-tag">${esc(p.channel_slug)}</span>
             <span class="status-tag">${esc(p.language)}</span>
-            ${p.threads_live_url ? `<span class="status-tag status-ok">Threads Live</span>` : ""}
+            ${p.threads_live_url || p.threads_published_at ? `<span class="status-tag status-ok">Threads posted</span>` : p.threads_attempted_at ? `<span class="status-tag status-warn">Check Threads for the result</span>` : ""}
             ${p.youtube_marked_posted ? `<span class="status-tag status-ok">YT Community Posted</span>` : ""}
           </div>
           <strong>${esc(p.question)}</strong>
@@ -668,7 +715,7 @@ function renderPollsAndTikTok() {
           </div>
           <div class="btn-group">
             <button type="button" class="btn btn-secondary copy-poll-btn" data-copy="${esc(p.youtube_community_copy)}">Copy YT Poll Text</button>
-            <button type="button" class="btn btn-primary threads-poll-btn" data-id="${p.id}">Publish to Threads Polls</button>
+            ${!p.threads_live_url && !p.threads_published_at && !p.threads_attempted_at ? `<button type="button" class="btn btn-primary threads-poll-btn" data-id="${p.id}">${state.health?.dry_run ? "Preview Threads publish" : "Publish to Threads"}</button>` : ""}
             ${!p.youtube_marked_posted ? `<button type="button" class="btn btn-secondary yt-poll-done-btn" data-id="${p.id}">Mark YT Posted</button>` : ""}
           </div>
         </div>`
@@ -685,11 +732,16 @@ function renderPollsAndTikTok() {
   pollsEl.querySelectorAll(".threads-poll-btn").forEach((b) => {
     b.addEventListener("click", async () => {
       try {
+        if (!state.health?.dry_run && !window.confirm("Publish this poll to Threads now?")) return;
+        b.disabled = true;
         const res = await api(`/api/polls/${b.dataset.id}/publish-threads`, { method: "POST" });
-        toast(`Threads Poll published: ${res.threads_live_url}`);
+        toast(res.dry_run ? "Dry run: poll was not published." : res.already_published ? "This poll was already published." : "Threads poll published.");
         await refreshAll();
       } catch (err) {
         toast(err.message);
+        await refreshAll().catch(() => {});
+      } finally {
+        b.disabled = false;
       }
     });
   });
@@ -988,6 +1040,9 @@ function renderChannels() {
   grid.innerHTML = state.channels
     .map((c) => {
       const cfg = c.config || {};
+      const youtubeToken = (c.tokens || []).find(token => token.provider === "youtube" && token.channel_slug === c.slug);
+      const mismatch = Boolean(cfg.youtube_channel_id && youtubeToken?.remote_account_id && cfg.youtube_channel_id !== youtubeToken.remote_account_id);
+      const needsAttention = mismatch || !youtubeToken?.remote_account_id || youtubeToken?.status !== "connected";
       const slots = (cfg.short_slots_utc || []).join(", ");
       const lfSlots = (cfg.longform_slots_utc || []).join(", ");
       const tokenChips = (c.tokens || [])
@@ -1008,6 +1063,7 @@ function renderChannels() {
         <p class="panel-desc">${esc(cfg.audience_region || "")} · Verified: <strong>${c.verified_published_count}/${c.human_verify_first_n}</strong></p>
         <p class="panel-desc">Shorts UTC: <code>${esc(slots || "—")}</code> · Long UTC: <code>${esc(lfSlots || "—")}</code></p>
         <div class="meta-row" style="margin-top:8px;">${tokenChips}</div>
+        <p class="panel-desc">${mismatch ? "YouTube connection does not match this channel." : needsAttention ? "YouTube posting connection needs attention. Public statistics may still show." : "YouTube account connected. Public statistics do not confirm posting permissions."}</p>
         <section class="yt-channel-stats" data-slug="${esc(c.slug)}" aria-label="YouTube statistics">
           <div class="yt-summary panel-desc" aria-live="polite"></div>
           <button type="button" class="btn btn-secondary yt-video-btn" aria-expanded="false" hidden>Show recent videos</button>
@@ -1074,6 +1130,8 @@ function renderChannels() {
 }
 
 function populateSelects() {
+  updateChannelFilter("filter-job-channel");
+  updateChannelFilter("filter-calendar-channel");
   const opts = state.channels.map((c) => `<option value="${esc(c.slug)}">${esc(c.brand_name)} (${esc(c.language)})</option>`).join("");
   for (const id of ["sg-channel", "trend-channel"]) {
     const sel = document.getElementById(id);
@@ -1083,60 +1141,84 @@ function populateSelects() {
   }
 }
 
+let refreshVersion = 0;
+let lastFullRefresh = null;
+
 async function refreshAll() {
+  const version = ++refreshVersion;
   const commentViewUrl = commentInboxUrl();
-  const [health, chData, jobs, calendar, experiments, growth, polls, tiktok, comments, trends, r2Status] =
-    await Promise.all([
-      api("/api/health"),
-      api("/api/channels"),
-      api("/api/jobs"),
-      api("/api/calendar"),
-      api("/api/experiments"),
-      api("/api/growth"),
-      api("/api/polls"),
-      api("/api/tiktok/queue"),
-      api(commentViewUrl),
-      api("/api/trends"),
-      api("/api/storage/r2-cleanup/status", { cache: "no-store" }).catch((err) => {
-        if (String(err?.message || "").includes("locked")) throw err;
-        return null;
-      }),
-    ]);
-  state.health = health;
-  state.channels = chData.channels || [];
-  state.jobs = jobs;
-  state.calendar = calendar;
-  state.experiments = experiments;
-  state.growth = growth;
-  state.polls = polls;
-  state.tiktok = tiktok;
-  if (commentViewUrl === commentInboxUrl()) state.comments = comments;
-  populateCommentChannels();
-  state.trends = trends;
-  state.r2Status = r2Status;
+  const overview = document.getElementById("studio-refresh-status");
+  const refresh = document.getElementById("studio-refresh-btn");
+  const failed = [];
+  const parts = [
+    ["System status", "/api/health", value => state.health = value],
+    ["Channels", "/api/channels", value => state.channels = value.channels || []],
+    ["Review queue", "/api/jobs", value => state.jobs = value],
+    ["Schedule", "/api/calendar", value => state.calendar = value],
+    ["Experiments", "/api/experiments", value => state.experiments = value],
+    ["Growth", "/api/growth", value => state.growth = value],
+    ["Polls", "/api/polls", value => state.polls = value],
+    ["TikTok", "/api/tiktok/queue", value => state.tiktok = value],
+    ["Comments", commentViewUrl, value => { if (commentViewUrl === commentInboxUrl()) state.comments = value; }],
+    ["Video ideas", "/api/trends", value => state.trends = value],
+    ["Storage", "/api/storage/r2-cleanup/status", value => state.r2Status = value],
+  ];
+  refresh.disabled = true;
+  overview.textContent = "Refreshing Studio…";
+  try {
+    const results = await Promise.allSettled(parts.map(([, url]) =>
+      api(url, { cache: "no-store", signal: AbortSignal.timeout(12000) })));
+    if (version !== refreshVersion) return;
+    if (results.some(result => result.status === "rejected" && /Studio locked/.test(result.reason?.message || ""))) {
+      overview.textContent = "Unlock Studio to load your data.";
+      throw new Error("Studio locked - enter your Studio key");
+    }
+    results.forEach((result, i) => {
+      if (result.status === "fulfilled") parts[i][2](result.value);
+      else failed.push(parts[i][0]);
+    });
 
-  renderTopStatus();
-  renderR2Quota();
-  populateSelects();
-  renderJobs();
-  renderCalendar();
-  renderGrowth();
-  renderPollsAndTikTok();
-  renderComments();
-  renderChannels();
-  if (document.getElementById("panel-comments")?.classList.contains("active") && !commentAutoSyncAttempted) void syncYouTubeComments();
+    if (!failed.length) lastFullRefresh = new Date();
+    const last = lastFullRefresh ? lastFullRefresh.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : null;
+    overview.textContent = failed.length
+      ? `Couldn't refresh: ${failed.join(", ")}. ${last ? "Last complete refresh " + last + "." : "Some data may be unavailable."}`
+      : "Updated " + last + ". No publishing actions run.";
+    overview.classList.toggle("refresh-warning", Boolean(failed.length));
+    if (failed.includes("System status") && !state.health) document.getElementById("dry-run-badge").textContent = "Status unavailable";
 
-  if (!autoR2ScanAttempted && state.r2Status?.r2_configured && !state.r2Status?.last_report?.plan?.r2_live_listed) {
-    autoR2ScanAttempted = true;
-    void refreshLiveR2Quota({ silent: true });
+    renderTopStatus();
+    renderR2Quota();
+    populateSelects();
+    populateCommentChannels();
+    renderJobs();
+    renderCalendar();
+    renderGrowth();
+    renderPollsAndTikTok();
+    renderComments();
+    renderChannels();
+    if (document.getElementById("panel-comments")?.classList.contains("active") && !commentAutoSyncAttempted) void syncYouTubeComments();
+
+    if (!autoR2ScanAttempted && state.r2Status?.r2_configured && !state.r2Status?.last_report?.plan?.r2_live_listed) {
+      autoR2ScanAttempted = true;
+      void refreshLiveR2Quota({ silent: true });
+    }
+  } finally {
+    if (version === refreshVersion) refresh.disabled = false;
   }
 }
 
+
 document.addEventListener("DOMContentLoaded", () => {
   setupTabs();
-  if (window.location.hash === "#channels") document.getElementById("tab-channels")?.click();
-  if (window.location.hash === "#growth") document.getElementById("tab-growth")?.click();
-  if (window.location.hash === "#comments") document.getElementById("tab-comments")?.click();
+  const tab = window.location.hash.slice(1);
+  if (["review","calendar","growth","polls","comments","channels"].includes(tab)) document.getElementById("tab-" + tab)?.click();
+    const filters = ["filter-calendar-channel","filter-calendar-state","filter-calendar-timezone"];
+    filters.forEach(id => document.getElementById(id).addEventListener("change", renderCalendar));
+    document.getElementById("filter-calendar-search").addEventListener("input", renderCalendar);
+    document.getElementById("filter-job-channel").addEventListener("change", renderJobs);
+    document.getElementById("filter-job-search").addEventListener("input", renderJobs);
+    document.getElementById("studio-refresh-btn").addEventListener("click", () => void refreshAll().catch(err => toast(err.message)));
+
   for (const [id, key] of [["comments-channel-filter", "channel"], ["comments-review-filter", "review"]]) {
     document.getElementById(id)?.addEventListener("change", event => {
       commentFilters[key] = event.target.value;
@@ -1174,15 +1256,18 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   document.getElementById("global-pause-btn").addEventListener("click", async () => {
-    const next = !state.health?.global_pause;
+    if (!state.health) return;
+    const next = !state.health.global_pause;
+    if (!next && !window.confirm("Resume publishing? Due posts may go live on the next worker run.")) return;
     await api("/api/settings/pause", { method: "POST", body: { paused: next } });
     toast(next ? "Global pause enabled" : "Publishing resumed");
     await refreshAll();
   });
 
   document.getElementById("worker-tick-btn").addEventListener("click", async () => {
+    if (!state.health || !window.confirm("Run the publishing worker now? Due posts may go live unless publishing is paused or in dry-run mode.")) return;
     const res = await api("/api/worker/tick", { method: "POST" });
-    toast(`Worker tick: published=${res.publishedCount}, rescheduled=${res.rescheduledAntiBurst}`);
+    toast(res.previewDueCount != null ? `Dry run: ${res.previewDueCount} due. Nothing published or moved.` : `Worker finished: ${res.publishedCount} published, ${res.rescheduledAntiBurst} rescheduled.`);
     await refreshAll();
   });
 

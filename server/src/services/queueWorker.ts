@@ -14,6 +14,7 @@ export interface WorkerTickSummary {
   publishedCount: number;
   failedCount: number;
   deferredMirrors: number;
+  previewDueCount?: number;
 }
 
 function extractDebateQuestion(caption: string): string {
@@ -49,6 +50,11 @@ export async function runQueueTick(
 
   const now = options.now || new Date();
   const thresholdMin = Number(configs.policy.scheduling.overdue_catchup_threshold_minutes || 90);
+  if (env.dryRun) {
+    const row = db.prepare("SELECT COUNT(*) AS n FROM scheduled_posts WHERE state='queued' AND publish_at<=?")
+      .get(now.toISOString()) as { n: number };
+    return { paused: false, previewDueCount: row.n, rescheduledAntiBurst: 0, publishedCount: 0, failedCount: 0, deferredMirrors: 0 };
+  }
   const overdueCutoff = new Date(now.getTime() - thresholdMin * 60000).toISOString();
 
   // 1. Anti-burst overdue catch-up rescheduling: never dump multiple stale YT posts in 1 minute
@@ -136,15 +142,16 @@ export async function runQueueTick(
       ytLiveUrl = ytSibling?.live_url || null;
     }
 
-    db.prepare(`UPDATE scheduled_posts SET state = 'publishing', updated_at = ? WHERE id = ?`).run(
-      now.toISOString(),
-      post.id
-    );
+    // A concurrent tick may have already moved or claimed this row.
+    if (getGlobalPause(db)) break;
+    const claim = db.prepare("UPDATE scheduled_posts SET state='publishing', updated_at=? WHERE id=? AND state='queued' AND publish_at=?")
+      .run(now.toISOString(), post.id, post.publish_at);
+    if (!claim.changes) continue;
 
     let res: PublishResult = { ok: false, error: "Unsupported platform" };
-    const tokens = getTokenForKey(db, post.integration_key, env.tokenEncryptionKey);
-
+    let tokens: ReturnType<typeof getTokenForKey> = {};
     try {
+      tokens = getTokenForKey(db, post.integration_key, env.tokenEncryptionKey);
       if (post.platform === "youtube") {
         res = await publishToYouTube({
           channel: chConfig,

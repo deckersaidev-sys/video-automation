@@ -651,3 +651,5 @@ th {
 .yt-videos li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .6rem; padding: .35rem 0; }
 .yt-videos a { color: inherit; text-decoration: underline; overflow-wrap: anywhere; }
 .yt-videos li span { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.studio-filters { margin: .65rem 0 1rem; }
+.refresh-warning { color: var(--red, #8c2a28); }

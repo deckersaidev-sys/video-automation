@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>CurioNila Studio — Remote Video & Social Operations</title>
   <meta name="description" content="Remote production QA, 12-channel scheduling, A/B growth telemetry, community poll packs, and publishing control center for CurioNila." />
-  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/styles.css?v=studio-usability-1" />
 </head>
 <body>
   <header class="topbar">
@@ -20,7 +20,7 @@
 
       <div class="topbar-actions">
         <span id="dry-run-badge" class="status-tag">Checking mode...</span>
-        <button id="worker-tick-btn" class="btn btn-secondary" type="button">Run Worker Tick</button>
+        <button id="worker-tick-btn" class="btn btn-secondary" type="button">Run Publishing Worker</button>
         <button id="global-pause-btn" class="btn btn-warning" type="button">Pause All Publishing</button>
         <button id="lock-studio-btn" class="btn btn-secondary" type="button" hidden>Lock</button>
       </div>
@@ -37,6 +37,10 @@
   </header>
 
   <main class="container">
+    <div class="form-row studio-filters">
+      <button id="studio-refresh-btn" class="btn btn-secondary" type="button">Refresh Dashboard</button>
+      <span id="studio-refresh-status" class="panel-desc" role="status">Loading dashboard…</span>
+    </div>
     <section class="summary-strip" aria-label="System metrics">
       <div class="stat-cell">
         <span class="stat-label">Pending Verify</span>
@@ -105,6 +109,11 @@
           <option value="rejected">Rejected</option>
         </select>
       </div>
+      <div class="form-row studio-filters">
+        <label>Channel <select id="filter-job-channel" class="select-input"><option value="">All channels</option></select></label>
+        <label class="grow">Title <input id="filter-job-search" type="search" class="text-input" placeholder="Search review queue" /></label>
+      </div>
+
       <div id="jobs-list" class="stack-list"></div>
     </section>
 
@@ -147,6 +156,13 @@
         </div>
         <div id="sg-result" class="notice-box" hidden></div>
       </article>
+
+      <div class="form-row studio-filters">
+        <label>Channel <select id="filter-calendar-channel" class="select-input"><option value="">All channels</option></select></label>
+        <label>State <select id="filter-calendar-state" class="select-input"><option value="">All states</option><option value="queued">Queued</option><option value="published">Published</option><option value="failed">Failed</option><option value="manual_tiktok">Manual TikTok</option></select></label>
+        <label>Times <select id="filter-calendar-timezone" class="select-input"><option value="utc">UTC</option><option value="local">My local time</option></select></label>
+        <label class="grow">Title or platform <input id="filter-calendar-search" type="search" class="text-input" placeholder="Search schedule" /></label>
+      </div>
 
       <div id="calendar-list" class="table-wrap"></div>
     </section>
@@ -226,7 +242,7 @@
           <p class="panel-desc">Review viewer questions across channels and promote high-intent topic requests directly into the sprint queue.</p>
         </div>
       </div>
-      <div class="form-row"><button id="comments-sync-btn" type="button" class="btn btn-secondary">Sync YouTube comments</button><span id="comments-sync-status" class="panel-desc" role="status">Imports recent public comments. No replies are sent.</span></div>
+      <div class="form-row"><button id="comments-sync-btn" type="button" class="btn btn-secondary">Sync YouTube comments</button><span id="comments-sync-status" class="panel-desc" role="status">Imports recent public, top-level YouTube comments. No replies are sent.</span></div>
       <div class="form-row">
         <label>Channel <select id="comments-channel-filter" class="select-input"><option value="">All channels</option></select></label>
         <label>Review status <select id="comments-review-filter" class="select-input"><option value="all">All comments</option><option value="new">Needs review</option><option value="reviewed">Reviewed</option></select></label>
@@ -296,6 +312,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="/app.js?v=growth-scorecards-1" type="module"></script>
+  <script src="/app.js?v=studio-usability-1" type="module"></script>
 </body>
 </html>

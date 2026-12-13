@@ -178,6 +178,7 @@ export function openDatabase(dbPath: string, configs: AppConfigs): AppDb {
       threads_post_id TEXT,
       threads_live_url TEXT,
       threads_published_at TEXT,
+      threads_attempted_at TEXT,
       youtube_marked_posted INTEGER NOT NULL DEFAULT 0,
       youtube_posted_at TEXT,
       created_at TEXT NOT NULL
@@ -225,6 +226,7 @@ export function openDatabase(dbPath: string, configs: AppConfigs): AppDb {
 
   const pollCols = db.prepare(`PRAGMA table_info(poll_packs)`).all() as Array<{ name: string }>;
   const pollColSet = new Set(pollCols.map((c) => c.name));
+  if (!pollColSet.has("threads_attempted_at")) db.exec("ALTER TABLE poll_packs ADD COLUMN threads_attempted_at TEXT");
   if (!pollColSet.has("threads_published_at")) {
     db.exec(`ALTER TABLE poll_packs ADD COLUMN threads_published_at TEXT;`);
   }

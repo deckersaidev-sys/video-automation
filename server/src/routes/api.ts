@@ -864,7 +864,8 @@ export function registerApiRoutes(
          FROM scheduled_posts sp
          JOIN jobs j ON j.id = sp.job_id
          JOIN channels c ON c.slug = sp.channel_slug
-         ORDER BY sp.publish_at ASC LIMIT 200`
+         ORDER BY CASE WHEN sp.state IN ('queued', 'publishing', 'manual_tiktok') THEN 0 WHEN sp.state='failed' THEN 1 ELSE 2 END,
+           CASE WHEN sp.state IN ('queued', 'publishing', 'manual_tiktok') THEN sp.publish_at END ASC, sp.publish_at DESC, sp.id DESC LIMIT 200`
       )
       .all();
   });
@@ -920,7 +921,7 @@ export function registerApiRoutes(
     const body = z.object({ live_url: z.string().optional() }).parse(req.body || {});
     db.prepare(
       `UPDATE scheduled_posts SET state = 'published', live_url = ?, updated_at = ? WHERE id = ? AND platform = 'tiktok'`
-    ).run(body.live_url || "https://www.tiktok.com/@joetom851", new Date().toISOString(), postId);
+    ).run(body.live_url || null, new Date().toISOString(), postId);
     return { ok: true };
   });
 
@@ -1037,6 +1038,12 @@ export function registerApiRoutes(
     const id = Number((req.params as { id: string }).id);
     const row = db.prepare(`SELECT * FROM poll_packs WHERE id = ?`).get(id) as any;
     if (!row) return reply.code(404).send({ error: "Poll not found" });
+    if (row.threads_published_at || row.threads_post_id || row.threads_live_url) {
+      return { ok: true, already_published: true, threads_live_url: row.threads_live_url, threads_published_at: row.threads_published_at };
+    }
+    if (env.dryRun) return { ok: true, dry_run: true };
+    if (getGlobalPause(db)) return reply.code(409).send({ error: "Publishing is paused" });
+    if (row.threads_attempted_at) return reply.code(409).send({ error: "Check Threads for the result of the earlier attempt before retrying" });
     const payload = JSON.parse(row.threads_api_payload_json);
     const tok = db
       .prepare(
@@ -1048,6 +1055,12 @@ export function registerApiRoutes(
     const threadsUserId =
       tok?.remote_account_id || configs.channelsFile.shared_hubs.threads?.threads_user_id || "";
 
+    if (!decryptedToken || !threadsUserId) return reply.code(400).send({ error: "Connect Threads before publishing" });
+    const attempt = db.prepare(`UPDATE poll_packs SET threads_attempted_at=?
+      WHERE id=? AND threads_attempted_at IS NULL AND threads_published_at IS NULL
+      AND COALESCE(threads_post_id,'')='' AND COALESCE(threads_live_url,'')=''`)
+      .run(new Date().toISOString(), id);
+    if (!attempt.changes) return reply.code(409).send({ error: "This poll already has a publication attempt" });
     const pub = await publishThreadsPost({
       threadsUserId,
       caption: payload.text,
@@ -1056,7 +1069,7 @@ export function registerApiRoutes(
       dryRun: env.dryRun,
       jobIdStr: `poll_${id}`,
     });
-    if (!pub.ok) return reply.code(400).send({ error: pub.error });
+    if (!pub.ok) return reply.code(409).send({ error: "Threads did not confirm publication. Check Threads before retrying." });
     const nowIso = new Date().toISOString();
     db.prepare(`UPDATE poll_packs SET threads_post_id = ?, threads_live_url = ?, threads_published_at = ? WHERE id = ?`).run(
       pub.remotePostId || null,

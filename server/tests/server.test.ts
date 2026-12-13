@@ -272,7 +272,7 @@ test("Approval Ramp requires first 3 verified publishes, then auto-schedules, an
       "¿Cómo te habla un perro moviendo la cola?",
       "¿Por qué los loros imitan voces humanas?",
     ];
-    // Jobs 1, 2, 3 must enter pending_review and publish via dry-run worker
+    // Jobs 1, 2, 3 require manual review. Each dry run leaves real queue rows unchanged.
     for (let i = 1; i <= 3; i++) {
       const sub = registerAndEvaluateJob(
         db,
@@ -301,13 +301,20 @@ test("Approval Ramp requires first 3 verified publishes, then auto-schedules, an
         { mediaDir, dryRun: true, tokenEncryptionKey: "", alertWebhookUrl: "" },
         { now: new Date(slotDate.getTime() + 25 * 60000) }
       );
-      assert.ok(tickRes.publishedCount >= 1);
+      assert.equal(tickRes.publishedCount, 0);
+      assert.ok(tickRes.previewDueCount! >= 1);
+      const yt = db.prepare("SELECT state, live_url FROM scheduled_posts WHERE job_id=? AND platform='youtube'")
+        .get(sub.job.id) as { state: string; live_url: string | null };
+      assert.equal(yt.state, "queued");
+      assert.equal(yt.live_url, null);
     }
 
     const chState = db.prepare(`SELECT verified_published_count FROM channels WHERE slug = 'curionila-pets'`).get() as {
       verified_published_count: number;
     };
-    assert.equal(chState.verified_published_count, 3);
+    assert.equal(chState.verified_published_count, 0);
+    // Fixture: represent three genuinely verified publications without sending anything externally.
+    db.prepare("UPDATE channels SET verified_published_count=3 WHERE slug='curionila-pets'").run();
 
     // Job 4 must AUTO-SCHEDULE with auto-assigned PETS-H1 arm + legal slot + staggered mirror + TikTok manual card!
     const tAfter = new Date("2026-12-17T10:00:00Z");
@@ -433,7 +440,7 @@ test("Anti-burst Catch-Up reschedules overdue jobs to spaced legal future slots"
     const res = await runQueueTick(
       db,
       configs,
-      { mediaDir, dryRun: true, tokenEncryptionKey: "", alertWebhookUrl: "" },
+      { mediaDir, dryRun: false, tokenEncryptionKey: "", alertWebhookUrl: "" },
       { now }
     );
     assert.equal(res.rescheduledAntiBurst, 3);
@@ -734,6 +741,13 @@ test("Threads /connect enforces @curio3dlab match, encrypts token + numeric ID, 
     assert.equal(pollPub.statusCode, 200);
     assert.equal(capturedCalls[0].url, "https://graph.threads.net/v1.0/26112233445566/threads");
     assert.equal(capturedCalls[0].body.access_token, "threads-secret-token-abc");
+    const callsAfterPublication = capturedCalls.length;
+    const duplicate = await app.inject({
+      method: "POST", url: `/api/polls/${pollId}/publish-threads`, headers: { "x-studio-secret": "th-sec" },
+    });
+    assert.equal(duplicate.statusCode, 200);
+    assert.equal(duplicate.json().already_published, true);
+    assert.equal(capturedCalls.length, callsAfterPublication);
   } finally {
     globalThis.fetch = origFetch;
     await app.close();
