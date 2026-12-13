@@ -549,7 +549,7 @@ function renderGrowth() {
   const trendsWrap = document.getElementById("trends-list");
   trendsWrap.innerHTML = `
     <table>
-      <thead><tr><th>Channel</th><th>Series</th><th>Idea</th><th>Status</th><th>Source</th></tr></thead>
+      <thead><tr><th>Channel</th><th>Series</th><th>Idea</th><th>Status</th><th>Source</th><th>Actions</th></tr></thead>
       <tbody>
         ${state.trends
           .slice(0, 40)
@@ -561,11 +561,29 @@ function renderGrowth() {
             <td>${esc(t.idea)}</td>
             <td><span class="status-tag ${t.status === "done" || t.status === "approved" ? "status-ok" : ""}">${esc(t.status)}</span></td>
             <td>${esc(t.source_note)}</td>
+            <td>${t.status === "todo" && !t.job_content_id ? `<button type="button" class="btn btn-secondary archive-trend-btn" data-id="${t.id}">Remove idea</button>` : ""}</td>
           </tr>`
           )
           .join("")}
       </tbody>
     </table>`;
+  trendsWrap.querySelectorAll(".archive-trend-btn").forEach(button => {
+    button.addEventListener("click", async () => {
+      if (!window.confirm("Remove this idea from the queue? The original comment and any scheduled posts will stay unchanged.")) return;
+      button.disabled = true;
+      try {
+        await api(`/api/trends/${button.dataset.id}/archive`, { method: "POST" });
+        state.trends = await api("/api/trends");
+        renderGrowth();
+        toast("Removed from video ideas");
+      } catch (err) {
+        toast(err.message);
+      } finally {
+        button.disabled = false;
+      }
+    });
+  });
+
 }
 
 function renderPollsAndTikTok() {

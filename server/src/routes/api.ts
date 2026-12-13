@@ -936,7 +936,7 @@ export function registerApiRoutes(
     return {
       collab_alerts: db.prepare(`SELECT * FROM collab_alerts ORDER BY id DESC LIMIT 50`).all(),
       longform_candidates: findLongformCandidates(db),
-      trend_ideas: db.prepare(`SELECT * FROM trend_ideas ORDER BY id DESC LIMIT 120`).all(),
+      trend_ideas: db.prepare(`SELECT * FROM trend_ideas WHERE status <> 'archived' ORDER BY id DESC LIMIT 120`).all(),
       audit_tail: db.prepare(`SELECT * FROM approval_audit ORDER BY id DESC LIMIT 50`).all(),
     };
   });
@@ -1166,8 +1166,18 @@ export function registerApiRoutes(
   });
 
   app.get("/api/trends", async () => {
-    return db.prepare(`SELECT * FROM trend_ideas ORDER BY id DESC LIMIT 120`).all();
+    return db.prepare(`SELECT * FROM trend_ideas WHERE status <> 'archived' ORDER BY id DESC LIMIT 120`).all();
   });
+
+  app.post("/api/trends/:id/archive", async (req, reply) => {
+    if (!env.studioApiSecret) return reply.code(503).send({ error: "Lock Studio before removing an idea" });
+    const { id } = z.object({ id: z.coerce.number().int().positive() }).parse(req.params);
+    const result = db.prepare(`UPDATE trend_ideas SET status='archived', updated_at=?
+      WHERE id=? AND status='todo' AND COALESCE(job_content_id, '')=''`).run(new Date().toISOString(), id);
+    if (!result.changes) return reply.code(409).send({ error: "Only unscheduled ideas marked todo can be removed" });
+    return { ok: true };
+  });
+
 
   app.post("/api/trends", async (req, reply) => {
     const body = z
