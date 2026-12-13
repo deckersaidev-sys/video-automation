@@ -577,11 +577,21 @@ export function registerApiRoutes(
     const channel = result.data.items?.[0];
     const expected = configs.channelsFile.channels[slug];
     const normalizeHandle = (value: string) => value.trim().replace(/^@/, "").toLowerCase();
-    const matches = expected.youtube_channel_id
+    let matches = expected.youtube_channel_id
       ? channel?.id === expected.youtube_channel_id
       : normalizeHandle(channel?.snippet?.customUrl || "") === normalizeHandle(expected.youtube_handle || "");
+    if (!matches && !expected.youtube_channel_id && expected.youtube_handle) {
+      const canonical = await google.youtube({ version: "v3", auth: oauth2 }).channels.list({
+        part: ["id"], forHandle: expected.youtube_handle,
+      });
+      matches = Boolean(channel?.id) && canonical.data.items?.[0]?.id === channel?.id;
+    }
     if (!channel?.id || !matches) {
-      return reply.code(400).send({ error: `Wrong YouTube channel. Select ${expected.youtube_handle} for ${expected.brand_name}.` });
+      return reply.code(400).send({
+        error: `Wrong YouTube channel. Select ${expected.youtube_handle} for ${expected.brand_name}.`,
+        received_channel: { id: channel?.id || null, title: channel?.snippet?.title || null, handle: channel?.snippet?.customUrl || null },
+        expected_channel: { id: expected.youtube_channel_id || null, handle: expected.youtube_handle },
+      });
     }
     const duplicate = db.prepare("SELECT account_key FROM oauth_tokens WHERE provider = 'youtube' AND remote_account_id = ? AND account_key <> ?").get(channel.id, `${slug}:youtube`);
     if (duplicate) return reply.code(400).send({ error: "This YouTube channel is already connected to another studio channel" });
