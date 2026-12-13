@@ -700,7 +700,6 @@ function renderComments() {
           <div class="meta-row">
             <span class="status-tag">${esc(c.channel_slug)}</span>
             <span class="status-tag">${esc(c.platform)}</span>
-            ${c.is_topic_request ? `<span class="status-tag status-warn">Topic Request</span>` : ""}
             ${c.promoted_to_sprint ? `<span class="status-tag status-ok">Added to Sprint</span>` : ""}
           </div>
           <p><strong>${esc(c.author)}:</strong> ${esc(c.text)}</p>
