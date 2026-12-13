@@ -9,7 +9,7 @@
   },
   "scripts": {
     "dev": "tsx watch src/index.ts",
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node -e \"const fs = require('node:fs'); if (fs.existsSync('../config')) fs.cpSync('../config', 'config', { recursive: true });\"",
     "start": "node dist/index.js",
     "test": "tsx --test tests/*.test.ts"
   },

@@ -1,5 +1,6 @@
 node_modules/
 server/dist/
+server/config/
 server/data/
 *.sqlite
 *.sqlite-wal
