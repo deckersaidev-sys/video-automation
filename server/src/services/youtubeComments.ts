@@ -13,10 +13,19 @@ type ConnectedYouTube = {
   expires_at: string | null;
 };
 
+const statusKey = "youtube_comment_sync_last_scan";
+export type CommentSyncReport = { synced: number; changed: number; failed: string[]; connected: number;
+  checked_at: string; capped: string[] };
+export function readYouTubeCommentSyncStatus(db: AppDb) {
+  const row = db.prepare("SELECT value FROM app_settings WHERE key=?").get(statusKey) as { value: string } | undefined;
+  return row ? JSON.parse(row.value) as CommentSyncReport : null;
+}
+
 export function createYouTubeCommentSync(db: AppDb, configs: AppConfigs, env: EnvConfig) {
   let inFlight: ReturnType<typeof sync> | undefined;
-  let previous: Awaited<ReturnType<typeof sync>> | undefined;
-  let nextRun = 0;
+  let previous = readYouTubeCommentSyncStatus(db);
+  let nextRun = previous ? Date.parse(previous.checked_at) + (previous.failed.length || !previous.connected ? retryInterval : syncInterval) : 0;
+  const persist = db.prepare("INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at");
   const upsert = db.prepare(`INSERT INTO comments_inbox
     (channel_slug, platform, remote_comment_id, video_content_id, video_title, author, text, is_topic_request, created_at)
     VALUES (?, 'youtube', ?, ?, ?, ?, ?, ?, ?)
@@ -37,6 +46,7 @@ export function createYouTubeCommentSync(db: AppDb, configs: AppConfigs, env: En
     let synced = 0;
     let changed = 0;
     const failed: string[] = [];
+    const capped: string[] = [];
     const pending = verified.slice();
     await Promise.all(Array.from({ length: Math.min(3, pending.length) }, async () => {
       while (pending.length) {
@@ -51,9 +61,11 @@ export function createYouTubeCommentSync(db: AppDb, configs: AppConfigs, env: En
           });
           const yt = google.youtube({ version: "v3", auth: oauth });
           const options = { timeout: 5500, retry: false };
+          let pageToken: string | undefined;
+          for (let page = 0; page < 3; page++) {
           const response = await yt.commentThreads.list({
             part: ["snippet"], allThreadsRelatedToChannelId: token.remote_account_id,
-            order: "time", textFormat: "plainText", moderationStatus: "published", maxResults: 50,
+            order: "time", textFormat: "plainText", moderationStatus: "published", maxResults: 50, pageToken,
           }, options);
           const comments = (response.data.items || []).flatMap(thread => {
             const comment = thread.snippet?.topLevelComment;
@@ -81,13 +93,17 @@ export function createYouTubeCommentSync(db: AppDb, configs: AppConfigs, env: En
                 comment.text, /[?¿]|\b(why|how|explain|please cover)\b/i.test(comment.text) ? 1 : 0, comment.date).changes);
             }
           }
+            pageToken = response.data.nextPageToken || undefined;
+            if (!pageToken) break;
+            if (page === 2) capped.push(token.channel_slug);
+          }
           synced++;
         } catch {
           failed.push(token.channel_slug);
         }
       }
     }));
-    return { synced, changed, failed, connected: verified.length, checked_at: new Date().toISOString() };
+    return { synced, changed, failed, connected: verified.length, checked_at: new Date().toISOString(), capped };
   }
 
   return async () => {
@@ -96,6 +112,7 @@ export function createYouTubeCommentSync(db: AppDb, configs: AppConfigs, env: En
     inFlight = sync();
     try {
       previous = await inFlight;
+      persist.run(statusKey, JSON.stringify(previous), previous.checked_at);
       nextRun = Date.now() + (previous.failed.length || !previous.connected ? retryInterval : syncInterval);
       return { ...previous, cached: false };
     } finally {

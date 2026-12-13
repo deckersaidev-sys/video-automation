@@ -14,10 +14,10 @@ test("Growth compares matched YouTube ages and waits for every A/B arm", () => {
   const db = openDatabase(path.join(dir, "db.sqlite"), configs);
   const slug = "curionila-main";
   const snap = db.prepare(`INSERT INTO analytics_snapshots
-    (channel_slug, content_id, platform, age_hours, views, avg_pct_viewed, subs_gained, captured_at)
-    VALUES (?,?,?,?,?,?,?,?)`);
+    (channel_slug, content_id, platform, age_hours, views, avg_pct_viewed, subs_gained, captured_at, metric_flags)
+    VALUES (?,?,?,?,?,?,?,?,?)`);
   const add = (id: string, age: number, views: number, retention: number, subs: number, site = "youtube") =>
-    snap.run(slug, id, site, age, views, retention, subs, "2026-12-14T08:00:00Z");
+    snap.run(slug, id, site, age, views, retention, subs, "2026-12-14T08:00:00Z", retention > 0 ? 3 : 1);
   try {
     add("one", 23, 9, 20, 1);
     add("one", 24, 20, 50, 2);

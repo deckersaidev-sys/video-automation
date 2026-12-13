@@ -26,7 +26,8 @@ import {
   runDailyR2CleanupIfDue,
   runR2Cleanup,
 } from "../services/r2Cleanup.js";
-import { createYouTubeCommentSync } from "../services/youtubeComments.js";
+import { createYouTubeAnalyticsCollector, youtubeAnalyticsStatus, youtubeOwnerAnalytics } from "../services/youtubeAnalytics.js";
+import { createYouTubeCommentSync, readYouTubeCommentSyncStatus } from "../services/youtubeComments.js";
 import { createYouTubeStatsReader } from "../services/youtubeStats.js";
 import { findNextLegalSlot, validateSlot } from "../services/slotGuard.js";
 
@@ -64,8 +65,9 @@ export function registerApiRoutes(
   db: AppDb,
   configs: AppConfigs,
   env: EnvConfig,
-  options: { r2StorageClient?: R2StorageClient | null } = {}
+  options: { r2StorageClient?: R2StorageClient | null; scanYouTubeAnalytics?: ReturnType<typeof createYouTubeAnalyticsCollector> } = {}
 ): void {
+  const scanYouTubeAnalytics = options.scanYouTubeAnalytics ?? createYouTubeAnalyticsCollector(db, configs, env);
   // Timing-safe shared secret guard across /api routes when STUDIO_API_SECRET is configured
   app.addHook("onRequest", async (req, reply) => {
     if (!env.studioApiSecret) return;
@@ -127,15 +129,20 @@ export function registerApiRoutes(
     return {
       channels: channels.map((c) => {
         const cfg = JSON.parse(c.config_json);
-        const destKeys = new Set(
-          Object.entries(cfg.destinations || {}).map(([plat, d]) =>
-            resolveDestinationAccountKey(c.slug, plat, d as any)
-          )
-        );
+        const destinations = Object.entries(cfg.destinations || {}).map(([platform, raw]) => {
+          const dest = raw as { mode?: string; hub?: string; token_key?: string };
+          const key = resolveDestinationAccountKey(c.slug, platform, dest);
+          const token = tokens.find(t => t.provider === platform && t.account_key === key);
+          const status = platform === "tiktok" || dest.mode?.startsWith("manual") ? "manual" : token?.status || "not_connected";
+          return { platform, status, remote_account_id: token?.remote_account_id || "", shared: Boolean(dest.hub) };
+        });
+        const destKeys = new Set(Object.entries(cfg.destinations || {}).map(([platform, d]) =>
+          resolveDestinationAccountKey(c.slug, platform, d as any)));
         return {
           ...c,
           paused: Boolean(c.paused),
           config: cfg,
+          destinations,
           tokens: tokens.filter((t) => t.channel_slug === c.slug || destKeys.has(t.account_key)),
         };
       }),
@@ -693,6 +700,7 @@ export function registerApiRoutes(
         "https://www.googleapis.com/auth/youtube.upload",
         "https://www.googleapis.com/auth/youtube.force-ssl",
         "https://www.googleapis.com/auth/yt-analytics.readonly",
+        "https://www.googleapis.com/auth/youtube.readonly",
       ],
     });
     return { url };
@@ -937,10 +945,18 @@ export function registerApiRoutes(
     return {
       collab_alerts: collaborationSuggestions(db, configs),
       scorecards: channelGrowthScorecards(db, configs),
+      youtube_analytics: youtubeAnalyticsStatus(db),
+      youtube_owner_analytics: youtubeOwnerAnalytics(db, configs),
       longform_candidates: findLongformCandidates(db),
       trend_ideas: db.prepare(`SELECT * FROM trend_ideas WHERE status <> 'archived' ORDER BY id DESC LIMIT 120`).all(),
       audit_tail: db.prepare(`SELECT * FROM approval_audit ORDER BY id DESC LIMIT 50`).all(),
     };
+  });
+
+  app.post("/api/analytics/collect-youtube", async (_req, reply) => {
+    reply.header("Cache-Control", "private, no-store");
+    if (!env.studioApiSecret) return reply.code(503).send({ error: "Lock Studio before collecting YouTube analytics" });
+    return scanYouTubeAnalytics(true);
   });
 
   app.post("/api/analytics/snapshot", async (req) => {
@@ -953,15 +969,15 @@ export function registerApiRoutes(
         views: z.number().int().default(0),
         likes: z.number().int().default(0),
         comments: z.number().int().default(0),
-        subs_gained: z.number().int().default(0),
-        avg_pct_viewed: z.number().default(0),
-        stayed_to_watch: z.number().default(0),
+        subs_gained: z.number().int().nonnegative().optional(),
+        avg_pct_viewed: z.number().nonnegative().optional(),
+        stayed_to_watch: z.number().nonnegative().optional(),
       })
       .parse(req.body);
     const now = new Date().toISOString();
     db.prepare(
-      `INSERT INTO analytics_snapshots (channel_slug, content_id, platform, age_hours, views, likes, comments, subs_gained, avg_pct_viewed, stayed_to_watch, captured_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO analytics_snapshots (channel_slug, content_id, platform, age_hours, views, likes, comments, subs_gained, avg_pct_viewed, stayed_to_watch, captured_at, source, metric_flags)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'import', ?)`
     ).run(
       body.channel_slug,
       body.content_id,
@@ -970,17 +986,18 @@ export function registerApiRoutes(
       body.views,
       body.likes,
       body.comments,
-      body.subs_gained,
-      body.avg_pct_viewed,
-      body.stayed_to_watch,
-      now
+      body.subs_gained ?? 0,
+      body.avg_pct_viewed ?? 0,
+      body.stayed_to_watch ?? 0,
+      now,
+      (body.subs_gained === undefined ? 0 : 1) | (body.avg_pct_viewed === undefined ? 0 : 2) | (body.stayed_to_watch === undefined ? 0 : 4)
     );
     if (body.platform === "youtube" && Math.abs(body.age_hours - 48) <= 4) {
-      const subsPer1k = body.views > 0 ? Number(((body.subs_gained / body.views) * 1000).toFixed(2)) : 0;
+      const subsPer1k = body.views > 0 && body.subs_gained !== undefined ? Number(((body.subs_gained / body.views) * 1000).toFixed(2)) : null;
       db.prepare(
         `UPDATE experiments_log SET views_48h = ?, avg_pct_viewed = ?, stayed_to_watch = ?, subs_gained = ?, subs_per_1k = ?, updated_at = ?
-         WHERE content_id = ?`
-      ).run(body.views, body.avg_pct_viewed, body.stayed_to_watch, body.subs_gained, subsPer1k, now, body.content_id);
+         WHERE content_id = ? AND channel_slug = ?`
+      ).run(body.views, body.avg_pct_viewed ?? null, body.stayed_to_watch ?? null, body.subs_gained ?? null, subsPer1k, now, body.content_id, body.channel_slug);
     }
     const newAlerts = evaluateCollaborations(db, configs);
     return { ok: true, new_collab_alerts: newAlerts };
@@ -1091,6 +1108,7 @@ export function registerApiRoutes(
     const filters = z.object({
       channel: z.string().max(100).optional(),
       review: z.enum(["all", "new", "reviewed"]).optional(),
+      page: z.coerce.number().int().min(1).max(10000).optional(),
     }).parse(req.query);
     const clauses: string[] = [];
     const params: string[] = [];
@@ -1101,7 +1119,11 @@ export function registerApiRoutes(
     if (filters.review === "new") clauses.push("reviewed_at IS NULL");
     if (filters.review === "reviewed") clauses.push("reviewed_at IS NOT NULL");
     const where = clauses.length ? "WHERE " + clauses.join(" AND ") : "";
-    return db.prepare(`SELECT * FROM comments_inbox ${where} ORDER BY created_at DESC, id DESC LIMIT 100`).all(...params);
+    if (!filters.page) return db.prepare(`SELECT * FROM comments_inbox ${where} ORDER BY created_at DESC, id DESC LIMIT 100`).all(...params);
+    const perPage = 30;
+    const rows = db.prepare(`SELECT * FROM comments_inbox ${where} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`)
+      .all(...params, perPage + 1, (filters.page - 1) * perPage);
+    return { rows: rows.slice(0, perPage), has_more: rows.length > perPage, youtube_sync: readYouTubeCommentSyncStatus(db) };
   });
 
   app.patch("/api/comments/:id/review", async (req, reply) => {
@@ -1203,13 +1225,16 @@ export function registerApiRoutes(
         source_note: z.string().default("Trend Radar"),
       })
       .parse(req.body);
+    if (!Object.hasOwn(configs.channelsFile.channels, body.channel_slug)) return reply.code(400).send({ error: "Unknown channel" });
     const now = new Date().toISOString();
     const res = db
       .prepare(
         `INSERT INTO trend_ideas (channel_slug, series, language, idea, source_note, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 'todo', ?, ?)`
+         SELECT ?, ?, ?, ?, ?, 'todo', ?, ?
+         WHERE NOT EXISTS (SELECT 1 FROM trend_ideas WHERE channel_slug=? AND lower(trim(idea))=lower(trim(?)) AND status<>'archived')`
       )
-      .run(body.channel_slug, body.series, body.language, body.idea, body.source_note, now, now);
+      .run(body.channel_slug, body.series, body.language, body.idea, body.source_note, now, now, body.channel_slug, body.idea);
+    if (!res.changes) return reply.code(409).send({ error: "This idea is already saved for this channel" });
     return reply.code(201).send(db.prepare(`SELECT * FROM trend_ideas WHERE id = ?`).get(Number(res.lastInsertRowid)));
   });
 
@@ -1223,6 +1248,7 @@ export function registerApiRoutes(
   });
 
   const handleCronTick = async () => {
+    const analytics = env.studioApiSecret && !env.dryRun ? scanYouTubeAnalytics().catch(() => null) : Promise.resolve(null);
     const queue = await runQueueTick(
       db,
       configs,
@@ -1242,7 +1268,7 @@ export function registerApiRoutes(
     const r2_cleanup = await runDailyR2CleanupIfDue(db, configs, env, {
       storageClient: options.r2StorageClient,
     });
-    return { ok: true, queue, oauth, r2_cleanup, now: new Date().toISOString() };
+    return { ok: true, queue, oauth, r2_cleanup, youtube_analytics: await analytics, now: new Date().toISOString() };
   };
 
   app.get("/api/cron/tick", handleCronTick);

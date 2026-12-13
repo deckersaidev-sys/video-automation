@@ -209,6 +209,13 @@ export function openDatabase(dbPath: string, configs: AppConfigs): AppDb {
     );
   `);
 
+  const analyticsCols = new Set((db.prepare("PRAGMA table_info(analytics_snapshots)").all() as Array<{ name: string }>).map(column => column.name));
+  if (!analyticsCols.has("source")) db.exec("ALTER TABLE analytics_snapshots ADD COLUMN source TEXT NOT NULL DEFAULT 'legacy'");
+  if (!analyticsCols.has("metric_flags")) db.exec("ALTER TABLE analytics_snapshots ADD COLUMN metric_flags INTEGER NOT NULL DEFAULT 0");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_analytics_age ON analytics_snapshots(platform, age_hours)");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_analytics_content ON analytics_snapshots(channel_slug, content_id, platform)");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_youtube_receipt ON scheduled_posts(channel_slug, platform, remote_post_id)");
+
   // Older databases keep all comments and saved drafts.
   const commentCols = new Set((db.prepare("PRAGMA table_info(comments_inbox)").all() as Array<{ name: string }>).map(column => column.name));
   if (!commentCols.has("video_title")) db.exec("ALTER TABLE comments_inbox ADD COLUMN video_title TEXT");

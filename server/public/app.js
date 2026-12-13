@@ -560,6 +560,23 @@ function renderGrowth() {
   };
   const channel = (slug) => state.channels.find((c) => c.slug === slug || c.channel_slug === slug);
 
+  const collection = state.growth?.youtube_analytics;
+  const collectionLabel = document.getElementById("growth-collect-status");
+  if (!document.getElementById("growth-collect-btn").disabled) {
+    collectionLabel.textContent = !collection ? "No scan recorded yet."
+      : !collection.connected ? "No verified YouTube connections."
+      : "Last checked " + new Date(collection.checked_at).toLocaleString() + ": " + collection.scanned + " of " +
+        collection.connected + " channels checked, " + collection.saved + " new snapshots." +
+        (collection.failed.length ? " Could not check: " + collection.failed.join(", ") + "." : "") +
+        (collection.uploads_capped.length ? " Latest 100 uploads checked for high-volume channels." : "");
+  }
+  const ownerRows = state.growth?.youtube_owner_analytics || [];
+  document.getElementById("growth-owner-analytics").innerHTML = ownerRows.length
+    ? '<table><thead><tr><th>Channel</th><th>Requested dates</th><th>Avg. viewed</th><th>Subscribers gained</th><th>Status</th></tr></thead><tbody>' +
+      ownerRows.map(row => '<tr><td>' + esc(row.brand_name) + '</td><td>' + esc(row.start + ' to ' + row.end) +
+        '</td><td>' + metric(row.avg_pct_viewed, 1, "%") + '</td><td>' + metric(row.subs_gained) +
+        '</td><td>' + esc({ok: "YouTube Analytics", no_data: "No data reported", permission_required: "Existing connection lacks analytics access", unavailable: "Analytics unavailable"}[row.status] || "Unavailable") + '</td></tr>').join("") + '</tbody></table>'
+    : '<p class="panel-desc">Waiting for the first YouTube Analytics check.</p>';
   const rangeEl = document.getElementById("growth-scorecard-range");
   const scoreEl = document.getElementById("growth-scorecards");
   const renderScorecard = () => {
@@ -657,16 +674,21 @@ function renderGrowth() {
     : `<p class="panel-desc">No unexpanded breakout Shorts flagged yet.</p>`;
 
   const trendsWrap = document.getElementById("trends-list");
+  const ideaFilter = document.getElementById("trend-filter");
+  const selectedIdeaChannel = ideaFilter.value;
+  ideaFilter.innerHTML = '<option value="">All channels</option>' + state.channels.map(c => '<option value="' + esc(c.slug) + '">' + esc(c.brand_name) + '</option>').join("");
+  ideaFilter.value = selectedIdeaChannel;
+  ideaFilter.onchange = renderGrowth;
   trendsWrap.innerHTML = `
     <table>
       <thead><tr><th>Channel</th><th>Series</th><th>Idea</th><th>Status</th><th>Source</th><th>Actions</th></tr></thead>
       <tbody>
         ${state.trends
-          .slice(0, 40)
+          .filter(t => !selectedIdeaChannel || t.channel_slug === selectedIdeaChannel)
           .map(
             (t) => `
           <tr>
-            <td>${esc(t.channel_slug)}</td>
+            <td>${esc(channel(t.channel_slug)?.brand_name || t.channel_slug)}</td>
             <td>${esc(t.series)}</td>
             <td>${esc(t.idea)}</td>
             <td><span class="status-tag ${t.status === "done" || t.status === "approved" ? "status-ok" : ""}">${esc(t.status)}</span></td>
@@ -793,9 +815,27 @@ function renderPollsAndTikTok() {
 let inboxRequest = 0;
 const unsavedCommentDrafts = new Map();
 const commentFilters = { channel: "", review: "all" };
+let commentPage = 1;
+let hasMoreComments = false;
+function showCommentSyncStatus(report) {
+  if (!report) return;
+  const status = document.getElementById("comments-sync-status");
+  const time = new Date(report.checked_at).toLocaleString();
+  status.textContent = !report.connected
+    ? "No verified YouTube connections. Connect a channel under Channels & OAuth."
+    : "YouTube checked " + time + ": " + report.synced + " of " + report.connected + " channels, " +
+      report.changed + " new or updated." +
+      (report.failed.length ? " Could not check: " + report.failed.join(", ") + "." : "") +
+      (report.capped?.length ? " Limited to the latest 150 on high-volume channels." : "");
+}
+function acceptCommentPage(value) {
+  state.comments = value.rows;
+  hasMoreComments = value.has_more;
+  if (!commentSyncRunning) showCommentSyncStatus(value.youtube_sync);
+}
 
 function commentInboxUrl() {
-  const query = new URLSearchParams();
+  const query = new URLSearchParams({ page: commentPage });
   if (commentFilters.channel) query.set("channel", commentFilters.channel);
   if (commentFilters.review !== "all") query.set("review", commentFilters.review);
   return "/api/comments" + (query.size ? "?" + query.toString() : "");
@@ -805,7 +845,11 @@ async function reloadCommentInbox() {
   const request = ++inboxRequest;
   const rows = await api(commentInboxUrl());
   if (request !== inboxRequest) return;
-  state.comments = rows;
+  if (!rows.rows.length && commentPage > 1) {
+    commentPage--;
+    return reloadCommentInbox();
+  }
+  acceptCommentPage(rows);
   renderComments();
 }
 
@@ -840,14 +884,8 @@ async function syncYouTubeComments() {
   try {
     const report = await api("/api/comments/sync-youtube", { method: "POST" });
     await reloadCommentInbox();
-    if (!report.connected) {
-      status.textContent = "No verified YouTube connections. Connect a channel under Channels & OAuth.";
-    } else if (report.failed.length) {
-      status.textContent = `Checked ${report.synced} of ${report.connected} channels. Could not check: ${report.failed.join(", ")}.`;
-    } else {
-      const time = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(new Date(report.checked_at));
-      status.textContent = `YouTube checked at ${time} · ${report.synced} channels${report.cached ? " · recent check reused" : ` · ${report.changed} new or updated`}`;
-    }
+    showCommentSyncStatus(report);
+
   } catch (err) {
     status.textContent = err.message || "Could not sync YouTube comments.";
   } finally {
@@ -859,6 +897,9 @@ async function syncYouTubeComments() {
 
 function renderComments() {
   const el = document.getElementById("comments-list");
+  document.getElementById("comments-prev-page").disabled = commentPage <= 1;
+  document.getElementById("comments-next-page").disabled = !hasMoreComments;
+  document.getElementById("comments-page-label").textContent = "Page " + commentPage;
   el.innerHTML = state.comments.length
     ? state.comments
         .map(
@@ -1003,6 +1044,7 @@ async function loadYouTubeSummaries() {
     }));
   } finally {
     loadingYouTubeSummaries = false;
+    orderChannelCards();
   }
 }
 
@@ -1035,6 +1077,26 @@ async function toggleRecentYouTubeVideos(slug) {
 }
 
 
+function orderChannelCards() {
+  const grid = document.getElementById("channels-grid");
+  const sort = document.getElementById("channels-sort").value;
+  const names = new Map(state.channels.map(c => [c.slug, c.brand_name]));
+  const subscriberCount = slug => {
+    const count = ytSummaries.get(slug)?.data?.subscribers;
+    return count == null ? -1n : BigInt(count);
+  };
+  const cards = Array.from(grid.children);
+  const key = card => card.querySelector(".yt-channel-stats")?.dataset.slug;
+  cards.sort((a, b) => {
+    const aSlug = key(a), bSlug = key(b);
+    if (sort === "subscribers") {
+      const x = subscriberCount(aSlug), y = subscriberCount(bSlug);
+      if (x !== y) return x > y ? -1 : 1;
+    }
+    return (names.get(aSlug) || "").localeCompare(names.get(bSlug) || "");
+  });
+  if (cards.some((card, pos) => grid.children[pos] !== card)) for (const card of cards) grid.append(card);
+}
 function renderChannels() {
   const grid = document.getElementById("channels-grid");
   grid.innerHTML = state.channels
@@ -1045,11 +1107,12 @@ function renderChannels() {
       const needsAttention = mismatch || !youtubeToken?.remote_account_id || youtubeToken?.status !== "connected";
       const slots = (cfg.short_slots_utc || []).join(", ");
       const lfSlots = (cfg.longform_slots_utc || []).join(", ");
-      const tokenChips = (c.tokens || [])
+      const tokenChips = (c.destinations || [])
         .map((t) => {
           const cls = t.status === "connected" ? "status-ok" : t.status === "manual" ? "" : "status-warn";
           const idTag = t.remote_account_id ? ` [${t.remote_account_id}]` : "";
-          return `<span class="status-tag ${cls}">${esc(t.provider)}: ${esc(t.status)}${esc(idTag)}</span>`;
+          const label = { not_connected: "not connected", manual: "manual upload", expiring_soon: "expiring soon", connected: "connected" }[t.status] || t.status;
+          return `<span class="status-tag ${cls}">${esc(t.platform)}: ${esc(label)}${esc(idTag)}${t.shared ? " (shared)" : ""}</span>`;
         })
         .join("");
 
@@ -1094,6 +1157,8 @@ function renderChannels() {
     paintYouTubeStats(section);
     section.querySelector(".yt-video-btn").addEventListener("click", () => void toggleRecentYouTubeVideos(section.dataset.slug));
   });
+  orderChannelCards();
+  document.getElementById("channels-sort").onchange = orderChannelCards;
   if (document.getElementById("panel-channels")?.classList.contains("active")) void loadYouTubeSummaries();
   grid.querySelectorAll(".ch-youtube").forEach((btn) => {
     btn.addEventListener("click", async () => {
@@ -1159,7 +1224,7 @@ async function refreshAll() {
     ["Growth", "/api/growth", value => state.growth = value],
     ["Polls", "/api/polls", value => state.polls = value],
     ["TikTok", "/api/tiktok/queue", value => state.tiktok = value],
-    ["Comments", commentViewUrl, value => { if (commentViewUrl === commentInboxUrl()) state.comments = value; }],
+    ["Comments", commentViewUrl, value => { if (commentViewUrl === commentInboxUrl()) acceptCommentPage(value); }],
     ["Video ideas", "/api/trends", value => state.trends = value],
     ["Storage", "/api/storage/r2-cleanup/status", value => state.r2Status = value],
   ];
@@ -1222,10 +1287,33 @@ document.addEventListener("DOMContentLoaded", () => {
   for (const [id, key] of [["comments-channel-filter", "channel"], ["comments-review-filter", "review"]]) {
     document.getElementById(id)?.addEventListener("change", event => {
       commentFilters[key] = event.target.value;
+      commentPage = 1;
       void reloadCommentInbox().catch(err => toast(err.message));
     });
   }
 
+  for (const [id, delta] of [["comments-prev-page", -1], ["comments-next-page", 1]]) {
+    document.getElementById(id).addEventListener("click", async () => {
+      const initial = commentPage;
+      commentPage += delta;
+      try { await reloadCommentInbox(); }
+      catch (err) { commentPage = initial; renderComments(); toast(err.message); }
+    });
+  }
+  document.getElementById("growth-collect-btn").addEventListener("click", async (event) => {
+    const btn = event.currentTarget;
+    const status = document.getElementById("growth-collect-status");
+    btn.disabled = true;
+    status.textContent = "Checking YouTube for videos at their measurement milestones.";
+    try {
+      const result = await api("/api/analytics/collect-youtube", { method: "POST" });
+      [state.growth, state.experiments] = await Promise.all([api("/api/growth"), api("/api/experiments")]);
+      btn.disabled = false;
+      renderGrowth();
+      if (result.cached && !result.report) status.textContent = "A check is already running. Refresh Studio in a minute.";
+    } catch (err) { status.textContent = err.message || "Could not check YouTube."; }
+    finally { btn.disabled = false; }
+  });
   document.getElementById("comments-sync-btn")?.addEventListener("click", () => void syncYouTubeComments());
   document.getElementById("modal-close").addEventListener("click", () => document.getElementById("sheet-modal").close());
   document.getElementById("filter-job-status").addEventListener("change", renderJobs);
@@ -1409,6 +1497,7 @@ document.addEventListener("DOMContentLoaded", () => {
       method: "POST",
       body: {
         channel_slug: document.getElementById("trend-channel").value,
+        language: state.channels.find(c => c.slug === document.getElementById("trend-channel").value)?.language || "es-419",
         idea: document.getElementById("trend-idea").value,
         source_note: document.getElementById("trend-source").value || "Owner",
       },

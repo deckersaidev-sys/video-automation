@@ -8,6 +8,7 @@ import cron from "node-cron";
 import { getEnvConfig, loadConfigs } from "./config.js";
 import { openDatabase } from "./db/database.js";
 import { registerApiRoutes } from "./routes/api.js";
+import { createYouTubeAnalyticsCollector } from "./services/youtubeAnalytics.js";
 import { checkAndRefreshTokens } from "./services/oauthMonitor.js";
 import { runQueueTick } from "./services/queueWorker.js";
 import { R2StorageClient, runDailyR2CleanupIfDue } from "./services/r2Cleanup.js";
@@ -61,10 +62,17 @@ export function buildServer(
     prefix: "/",
   });
 
-  registerApiRoutes(app, db, configs, env, { r2StorageClient: overrides.r2StorageClient });
+  const scanYouTubeAnalytics = createYouTubeAnalyticsCollector(db, configs, env);
+  registerApiRoutes(app, db, configs, env, { r2StorageClient: overrides.r2StorageClient, scanYouTubeAnalytics });
 
   const tasks: cron.ScheduledTask[] = [];
   const enableCron = overrides.enableCron ?? env.enableInternalCron;
+  // Read-only; not tied to the publishing worker or global publication pause.
+  if (overrides.enableCron !== false && env.studioApiSecret && !env.dryRun) {
+    tasks.push(cron.schedule("7,37 * * * *", () => {
+      void scanYouTubeAnalytics().catch(() => console.warn("YouTube analytics scan failed"));
+    }));
+  }
   if (enableCron) {
     tasks.push(
       cron.schedule("*/5 * * * *", () => {

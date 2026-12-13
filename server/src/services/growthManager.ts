@@ -8,6 +8,8 @@ type AgeSnapshot = {
   views: number;
   avg_pct_viewed: number;
   subs_gained: number;
+  metric_flags: number;
+  source: string;
 };
 
 export function snapshotKey(channel: string, content: string) {
@@ -15,7 +17,7 @@ export function snapshotKey(channel: string, content: string) {
 }
 
 export function selectYouTubeSnapshots(db: AppDb, hours: number, tolerance: number): Map<string, AgeSnapshot> {
-  const rows = db.prepare(`SELECT channel_slug, content_id, age_hours, views, avg_pct_viewed, subs_gained
+  const rows = db.prepare(`SELECT channel_slug, content_id, age_hours, views, avg_pct_viewed, subs_gained, metric_flags, source
     FROM analytics_snapshots WHERE platform='youtube' AND age_hours BETWEEN ? AND ?
     ORDER BY ABS(age_hours - ?), captured_at DESC, id DESC`)
     .all(hours - tolerance, hours + tolerance, hours) as AgeSnapshot[];
@@ -36,12 +38,14 @@ export function channelGrowthScorecards(db: AppDb, configs: AppConfigs) {
     }
     return Object.entries(configs.channelsFile.channels).map(([slug, channel]) => {
       const samples = channels.get(slug) || [];
-      const retention = samples.filter(sample => sample.avg_pct_viewed > 0 && sample.views > 0);
+      const retention = samples.filter(sample => ((sample.metric_flags & 2) || (sample.source === "legacy" && sample.avg_pct_viewed > 0)) && sample.views > 0);
+      const subscribers = samples.filter(sample => (sample.metric_flags & 1) || (sample.source === "legacy" && sample.subs_gained > 0));
       const retentionViews = retention.reduce((sum, sample) => sum + sample.views, 0);
       return {
         channel_slug: slug, brand_name: channel.brand_name, videos: samples.length,
         views: samples.length ? samples.reduce((sum, sample) => sum + sample.views, 0) : null,
-        subs_gained: samples.length ? samples.reduce((sum, sample) => sum + sample.subs_gained, 0) : null,
+        subs_gained: subscribers.length === samples.length && samples.length ? subscribers.reduce((sum, sample) => sum + sample.subs_gained, 0) : null,
+        subscriber_videos: subscribers.length,
         avg_pct_viewed: retentionViews
           ? Math.round(10 * retention.reduce((sum, sample) => sum + sample.avg_pct_viewed * sample.views, 0) / retentionViews) / 10
           : null,
@@ -134,8 +138,12 @@ export function findLongformCandidates(db: AppDb): any[] {
     .prepare(
       `SELECT a.channel_slug, a.content_id, a.views, a.avg_pct_viewed, a.subs_gained, j.title
        FROM analytics_snapshots a
-       JOIN jobs j ON j.content_id = a.content_id
-       WHERE a.platform = 'youtube' AND j.format = 'short'
+       JOIN jobs j ON j.content_id = a.content_id AND j.channel_slug = a.channel_slug
+       WHERE a.platform = 'youtube' AND j.format = 'short' AND a.age_hours BETWEEN 156 AND 180
+         AND a.id = (SELECT picked.id FROM analytics_snapshots picked
+           WHERE picked.platform='youtube' AND picked.channel_slug=a.channel_slug AND picked.content_id=a.content_id
+           AND picked.age_hours BETWEEN 156 AND 180
+           ORDER BY ABS(picked.age_hours - 168), picked.captured_at DESC, picked.id DESC LIMIT 1)
        ORDER BY a.views DESC`
     )
     .all() as Array<any>;

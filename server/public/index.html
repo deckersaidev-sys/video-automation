@@ -186,8 +186,14 @@
             </select>
           </label>
         </div>
-        <p class="panel-desc">Compares available YouTube snapshots near the same video age. Missing metrics show a dash; zero means a recorded zero.</p>
+        <p class="panel-desc">Compares YouTube videos at the same age. Public views are collected automatically for connected channels. Retention and subscribers gained are shown only when measured at the matching video age.</p>
+        <div class="form-row"><button id="growth-collect-btn" type="button" class="btn btn-secondary">Check YouTube now</button><span id="growth-collect-status" class="panel-desc" role="status"></span></div>
         <div id="growth-scorecards" class="table-wrap" aria-live="polite"></div>
+        <details>
+          <summary>Channel retention and subscribers gained (28 calendar days)</summary>
+          <p class="panel-desc">YouTube Studio totals for a calendar date range, not lifetime views or the first 24 hours of a video. The latest days may not yet be reported.</p>
+          <div id="growth-owner-analytics" class="table-wrap"></div>
+        </details>
       </article>
 
       <div class="two-col">
@@ -213,6 +219,7 @@
           <input id="trend-source" class="text-input" placeholder="Source / trend signal" />
           <button class="btn btn-primary" type="submit">Add Idea</button>
         </form>
+        <label>Filter ideas <select id="trend-filter" class="select-input"><option value="">All channels</option></select></label>
         <div id="trends-list" class="table-wrap"></div>
       </article>
     </section>
@@ -239,16 +246,17 @@
       <div class="panel-header">
         <div>
           <h2>Comment Inbox &amp; Topic Mining</h2>
-          <p class="panel-desc">Review viewer questions across channels and promote high-intent topic requests directly into the sprint queue.</p>
+          <p class="panel-desc">Review viewer questions across channels and save useful suggestions as video ideas.</p>
         </div>
       </div>
-      <div class="form-row"><button id="comments-sync-btn" type="button" class="btn btn-secondary">Sync YouTube comments</button><span id="comments-sync-status" class="panel-desc" role="status">Imports recent public, top-level YouTube comments. No replies are sent.</span></div>
+      <div class="form-row"><button id="comments-sync-btn" type="button" class="btn btn-secondary">Sync YouTube comments</button><span id="comments-sync-status" class="panel-desc" role="status">Checks up to 150 recent public, top-level YouTube comments per connected channel. No replies are sent.</span></div>
       <div class="form-row">
         <label>Channel <select id="comments-channel-filter" class="select-input"><option value="">All channels</option></select></label>
         <label>Review status <select id="comments-review-filter" class="select-input"><option value="all">All comments</option><option value="new">Needs review</option><option value="reviewed">Reviewed</option></select></label>
       </div>
 
       <div id="comments-list" class="stack-list"></div>
+      <div class="form-row"><button id="comments-prev-page" type="button" class="btn btn-secondary" disabled>Previous</button><span id="comments-page-label" role="status">Page 1</span><button id="comments-next-page" type="button" class="btn btn-secondary" disabled>Next</button></div>
     </section>
 
     <!-- Tab 6: Channels & OAuth -->
@@ -258,6 +266,7 @@
           <h2>12 Channels, Verification Ramp &amp; OAuth Health</h2>
           <p class="panel-desc">See YouTube subscribers, public uploads and views on each channel card. Expand Recent videos for the latest public uploads.</p>
         </div>
+        <label>Sort channels <select id="channels-sort" class="select-input"><option value="name">Name</option><option value="subscribers">Most YouTube subscribers</option></select></label>
         <button id="oauth-check-btn" class="btn btn-secondary" type="button">Check &amp; Refresh Tokens</button>
       </div>
       <div class="two-col">
@@ -312,6 +321,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="/app.js?v=studio-usability-1" type="module"></script>
+  <script src="/app.js?v=studio-analytics-1" type="module"></script>
 </body>
 </html>
