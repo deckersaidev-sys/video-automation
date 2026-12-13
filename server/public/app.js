@@ -81,101 +81,93 @@ async function api(url, opts = {}) {
   return data;
 }
 
-function setupNativeYouTubeSchedule() {
-  const form = document.getElementById("native-yt-form");
-  const channel = document.getElementById("native-yt-channel");
+const nativeYouTubeSchedule = { attempted: false, loading: false, results: new Map() };
+const londonScheduleTime = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Europe/London", day: "numeric", month: "short", year: "numeric",
+  hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZoneName: "short",
+});
+
+function renderNativeYouTubeSchedule() {
+  const store = nativeYouTubeSchedule;
+  const channel = document.getElementById("native-yt-channel").value;
   const status = document.getElementById("native-yt-status");
   const list = document.getElementById("native-yt-list");
-  const submit = document.getElementById("native-yt-submit");
+  const coverage = document.getElementById("native-yt-coverage");
+  const visible = state.channels.filter(c => !channel || c.slug === channel);
+  const results = visible.map(c => ({ name: c.brand_name, ...store.results.get(c.slug) }));
+  const ok = results.filter(c => c.data);
+  const unavailable = results.filter(c => c.error);
+  const limits = ok.filter(c => c.data.capped);
+  const dates = ok.map(c => Date.parse(c.data.checked_at)).filter(Number.isFinite);
+  const records = ok.flatMap(c => c.data.videos.map(v => ({ ...v, channel: c.data.channel || c.name })))
+    .filter(v => Number.isFinite(Date.parse(v.publish_at)))
+    .sort((a,b) => Date.parse(a.publish_at) - Date.parse(b.publish_at) || a.channel.localeCompare(b.channel));
+  const checks = ok.length + unavailable.length;
+  const time = dates.length ? " Last checked " + londonScheduleTime.format(new Date(Math.max(...dates))) + "." : "";
+  status.textContent = store.loading && checks < visible.length
+    ? "Reading YouTube (" + checks + "/" + visible.length + " channels checked)…"
+    : !store.attempted ? "Open the schedule to check upcoming bookings from YouTube."
+    : (ok.length ? records.length + " confirmed " + (records.length === 1 ? "booking" : "bookings")
+        + " across " + ok.length + "/" + visible.length + " channels checked." + time
+      : "No verified YouTube schedule could be read for this selection.");
+  const missing = unavailable.map(c => "<li><strong>" + esc(c.name) + "</strong>: " + esc(c.error) + "</li>");
+  const bounded = limits.length
+    ? "<p>Recent upload scan limited to 100 videos on: " + limits.map(c => esc(c.name)).join(", ") + ". Older bookings may be missing.</p>" : "";
+  coverage.innerHTML = (missing.length ? "<p>Unavailable channels are not counted as empty.</p><ul>" + missing.join("") + "</ul>" : "") + bounded;
+  coverage.hidden = !missing.length && !limits.length;
+  const rows = records.map(item => {
+    const id = /^[A-Za-z0-9_-]{11}$/.test(item.remote_id || "") ? item.remote_id : "";
+    const title = id ? '<a href="https://studio.youtube.com/video/' + id + '/edit" target="_blank" rel="noopener noreferrer">' + esc(item.title) + "</a>" : esc(item.title);
+    const when = new Date(item.publish_at);
+    const source = item.source === "Vantalume" ? "Vantalume (previous upload)" : "YouTube";
+    return "<tr><td>" + esc(londonScheduleTime.format(when)) + "</td><td>"
+      + esc(when.toISOString().slice(0,16).replace("T"," ") + " UTC") + "</td><td>" + esc(item.channel)
+      + "</td><td>" + title + "</td><td>" + esc(source) + "</td><td>Scheduled on YouTube</td></tr>";
+  });
+  list.innerHTML = rows.length ? '<table><thead><tr><th>UK time</th><th>UTC</th><th>Channel</th><th>Video in YouTube Studio</th>'
+      + '<th>Source</th><th>Status</th></tr></thead><tbody>' + rows.join("") + "</tbody></table>"
+    : !store.loading && ok.length ? '<p class="panel-desc">No confirmed bookings were found in the channels checked.</p>' : "";
+}
+
+async function loadNativeYouTubeSchedule(force = false) {
+  const store = nativeYouTubeSchedule;
+  if (store.loading || !state.channels.length || (!force && store.attempted)) return;
+  store.attempted = true;
+  store.loading = true;
+  store.results.clear();
   const refresh = document.getElementById("native-yt-refresh");
-  let busy = false;
-  let requestId = 0;
-
-  const urlFor = id => /^[A-Za-z0-9_-]{11}$/.test(id || "") ? "https://studio.youtube.com/video/" + id + "/edit" : null;
-  const row = (item, state, source) => {
-    const link = urlFor(item.remote_id);
-    return "<tr><td>" + esc(item.publish_at.replace("T"," ").slice(0,16) + " UTC") + "</td><td>" +
-      (link ? '<a target="_blank" rel="noopener noreferrer" href="' + esc(link) + '">' + esc(item.title) + '</a>' : esc(item.title)) +
-      "</td><td>" + esc(source) + "</td><td>" + esc(state) + "</td></tr>";
-  };
-
-  async function readSchedule() {
-    const version = ++requestId;
-    const slug = channel.value;
-    refresh.disabled = true;
-    try {
-      const data = await api("/api/youtube-schedule?channel=" + encodeURIComponent(slug), {cache:"no-store"});
-      if (version !== requestId || slug !== channel.value) return null;
-      const rows = data.videos.map(v => row(v, "Scheduled by YouTube", v.source))
-        .concat(data.studio_history.map(h => row(h, {
-          published:"Published", verify_on_youtube:"Check in YouTube before retrying", sending:"Upload outcome not confirmed", scheduled:"Check current YouTube status",
-        }[h.state] || h.state, "Vantalume")));
-      list.innerHTML = rows.length ? '<table><thead><tr><th>Time</th><th>Video</th><th>Origin</th><th>Status</th></tr></thead><tbody>'+
-        rows.join("") + '</tbody></table>' : '<p class="panel-desc">No upcoming bookings visible in recent YouTube uploads.</p>';
-      return data;
-    } finally {
-      if (version === requestId) refresh.disabled = false;
-    }
-  }
-
-  channel.addEventListener("change", () => {
-    requestId++;
-    refresh.disabled = false;
-    list.innerHTML = "";
-    if (!busy) status.textContent = "Check this channel’s YouTube schedule before submitting.";
-  });
-  refresh.addEventListener("click", async () => {
-    if (busy || !channel.value) return;
-    status.textContent = "Checking recent YouTube uploads.";
-    try {
-      const data = await readSchedule();
-      if (data) status.textContent = data.channel + ": " + data.videos.length + " YouTube-confirmed schedules found." +
-        (data.capped ? " Checked the most recent 100 uploads." : "") +
-        " Separate Postiz jobs won't appear here before they reach YouTube.";
-    } catch (err) {
-      status.textContent = err.message;
-    }
-  });
-
-  form.addEventListener("submit", async event => {
-    event.preventDefault();
-    if (busy) return;
-    const slug = channel.value;
-    const data = new FormData(form);
-    const f = data.get("video");
-    const raw = document.getElementById("native-yt-time").value;
-    const when = new Date(raw + "Z");
-    if (!slug || !Number.isFinite(when.getTime()) || !(f instanceof File) || !f.size || f.size > 75 * 1024 * 1024) {
-      status.textContent = "Choose a valid UTC time and an MP4 up to 75 MiB."; return;
-    }
-    // File last: the backend validates metadata before reading the MP4.
-    data.delete("video");
-    data.append("publish_at", when.toISOString());
-    data.append("video", f);
-    busy = true;
-    submit.disabled = true;
-    channel.disabled = true;
-    refresh.disabled = true;
-    status.textContent = "Uploading and verifying on YouTube. Keep Studio open.";
-    try {
-      const result = await api("/api/youtube-schedule", { method:"POST", body:data });
-      const msg = result.verified ? "YouTube confirmed: " + result.title + " on " + result.channel + ", " +
-        result.publish_at.replace("T"," ").slice(0,16) + " UTC. " + (result.warnings || []).join(" ") : result.message;
-      status.textContent = msg;
-      if (result.verified) {
-        form.reset();
-        channel.value = slug;
+  refresh.disabled = true;
+  renderNativeYouTubeSchedule();
+  const channels = [...state.channels];
+  try {
+    // Limit simultaneous requests against YouTube; expose partial coverage as it arrives.
+    await Promise.all(Array.from({ length: Math.min(4, channels.length) }, async () => {
+      while (channels.length) {
+        const c = channels.shift();
+        try {
+          const data = await api("/api/youtube-schedule?channel=" + encodeURIComponent(c.slug), {
+            cache: "no-store", signal: AbortSignal.timeout(28000),
+          });
+          store.results.set(c.slug, { data });
+        } catch (error) {
+          store.results.set(c.slug, { error: /Studio locked/.test(error.message)
+            ? "Unlock Vantalume and refresh." : /Connect the exact YouTube channel/.test(error.message)
+              ? "Connect the correct YouTube account under Channels & OAuth."
+              : "YouTube schedule unavailable. Try refreshing." });
+        }
+        renderNativeYouTubeSchedule();
       }
-      try { await readSchedule(); } catch { /* do not overwrite the upload receipt */ }
-    } catch (err) {
-      status.textContent = err instanceof TypeError ? "No schedule receipt received. Check the YouTube schedule before retrying." : err.message;
-    } finally {
-      busy = false;
-      submit.disabled = false;
-      channel.disabled = false;
-      refresh.disabled = false;
-    }
-  });
+    }));
+  } finally {
+    store.loading = false;
+    refresh.disabled = false;
+    renderNativeYouTubeSchedule();
+  }
+}
+
+function setupNativeYouTubeSchedule() {
+  document.getElementById("native-yt-channel").addEventListener("change", renderNativeYouTubeSchedule);
+  document.getElementById("native-yt-refresh").addEventListener("click", () => void loadNativeYouTubeSchedule(true));
 }
 
 function setupTabs() {
@@ -189,6 +181,7 @@ function setupTabs() {
       document.querySelectorAll(".tab-panel").forEach((p) => {
         p.classList.toggle("active", p.id === `panel-${target}`);
       });
+      if (target === "calendar") void loadNativeYouTubeSchedule();
       if (target === "channels") void loadYouTubeSummaries();
       if (target === "comments" && state.health && !commentAutoSyncAttempted) void syncYouTubeComments();
     });
@@ -1298,7 +1291,7 @@ function populateSelects() {
   for (const id of ["sg-channel", "trend-channel", "native-yt-channel"]) {
     const sel = document.getElementById(id);
     const prev = sel.value;
-    sel.innerHTML = opts;
+    sel.innerHTML = (id === "native-yt-channel" ? '<option value="">All channels</option>' : "") + opts;
     if (prev) sel.value = prev;
   }
 }
@@ -1354,6 +1347,7 @@ async function refreshAll() {
     populateCommentChannels();
     renderJobs();
     renderCalendar();
+    if (document.getElementById("panel-calendar")?.classList.contains("active")) void loadNativeYouTubeSchedule();
     renderGrowth();
     renderPollsAndTikTok();
     renderComments();
