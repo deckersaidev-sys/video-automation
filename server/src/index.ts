@@ -13,7 +13,9 @@ import { runQueueTick } from "./services/queueWorker.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-export function buildServer(overrides: { dbPath?: string; mediaDir?: string; dryRun?: boolean; enableCron?: boolean; studioApiSecret?: string } = {}) {
+export function buildServer(
+  overrides: { dbPath?: string; mediaDir?: string; dryRun?: boolean; enableCron?: boolean; studioApiSecret?: string; tokenEncryptionKey?: string } = {}
+) {
   const configs = loadConfigs();
   const baseEnv = getEnvConfig();
   const env = {
@@ -22,6 +24,7 @@ export function buildServer(overrides: { dbPath?: string; mediaDir?: string; dry
     mediaDir: overrides.mediaDir ?? baseEnv.mediaDir,
     dryRun: overrides.dryRun ?? baseEnv.dryRun,
     studioApiSecret: overrides.studioApiSecret ?? baseEnv.studioApiSecret,
+    tokenEncryptionKey: overrides.tokenEncryptionKey ?? baseEnv.tokenEncryptionKey,
   };
 
   fs.mkdirSync(env.mediaDir, { recursive: true });

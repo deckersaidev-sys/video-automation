@@ -484,7 +484,8 @@ function renderChannels() {
       const tokenChips = (c.tokens || [])
         .map((t) => {
           const cls = t.status === "connected" ? "status-ok" : t.status === "manual" ? "" : "status-warn";
-          return `<span class="status-tag ${cls}">${esc(t.provider)}: ${esc(t.status)}</span>`;
+          const idTag = t.remote_account_id ? ` [${t.remote_account_id}]` : "";
+          return `<span class="status-tag ${cls}">${esc(t.provider)}: ${esc(t.status)}${esc(idTag)}</span>`;
         })
         .join("");
 
@@ -629,6 +630,96 @@ document.addEventListener("DOMContentLoaded", () => {
     const res = await api("/api/oauth/check", { method: "POST" });
     toast(`OAuth checked: ${res.checked}, refreshed: ${res.refreshed.length}, alerts: ${res.expiringSoon.length}`);
     await refreshAll();
+  });
+
+  document.getElementById("meta-inspect-btn").addEventListener("click", async () => {
+    const inp = document.getElementById("meta-token-input");
+    const box = document.getElementById("meta-connect-result");
+    const token = inp.value.trim();
+    if (!token) {
+      toast("Paste a Meta User Access Token first");
+      return;
+    }
+    try {
+      const res = await api("/api/oauth/meta/inspect", { method: "POST", body: { access_token: token } });
+      box.hidden = false;
+      box.textContent = JSON.stringify(res, null, 2);
+      toast(`Meta verified: ${res.mapped_facebook.filter((m) => m.matched).length} Pages, ${res.mapped_instagram.filter((m) => m.matched).length} IG`);
+    } catch (err) {
+      box.hidden = false;
+      box.textContent = err.message;
+      toast(err.message);
+    }
+  });
+
+  document.getElementById("meta-connect-btn").addEventListener("click", async () => {
+    const inp = document.getElementById("meta-token-input");
+    const box = document.getElementById("meta-connect-result");
+    const token = inp.value.trim();
+    if (!token) {
+      toast("Paste a Meta User Access Token first");
+      return;
+    }
+    try {
+      const res = await api("/api/oauth/meta/connect", { method: "POST", body: { access_token: token, confirm: true } });
+      inp.value = "";
+      box.hidden = false;
+      box.textContent = JSON.stringify(res, null, 2);
+      toast(`Encrypted & saved ${res.connected.length} Meta connection(s)`);
+      await refreshAll();
+    } catch (err) {
+      box.hidden = false;
+      box.textContent = err.message;
+      toast(err.message);
+    }
+  });
+
+  document.getElementById("threads-inspect-btn").addEventListener("click", async () => {
+    const inp = document.getElementById("threads-token-input");
+    const box = document.getElementById("threads-connect-result");
+    const token = inp.value.trim();
+    if (!token) {
+      toast("Paste a Threads Access Token first");
+      return;
+    }
+    try {
+      const res = await api("/api/oauth/threads/connect", {
+        method: "POST",
+        body: { access_token: token, verify_only: true, expected_username: "curio3dlab" },
+      });
+      box.hidden = false;
+      box.textContent = JSON.stringify(res, null, 2);
+      toast(`Threads verified: ${res.remote_account_name} (${res.remote_account_id})`);
+    } catch (err) {
+      box.hidden = false;
+      box.textContent = err.message;
+      toast(err.message);
+    }
+  });
+
+  document.getElementById("threads-connect-btn").addEventListener("click", async () => {
+    const inp = document.getElementById("threads-token-input");
+    const box = document.getElementById("threads-connect-result");
+    const token = inp.value.trim();
+    if (!token) {
+      toast("Paste a Threads Access Token first");
+      return;
+    }
+    try {
+      const res = await api("/api/oauth/threads/connect", {
+        method: "POST",
+        body: { access_token: token, verify_only: false, expected_username: "curio3dlab" },
+      });
+      inp.value = "";
+      box.hidden = false;
+      box.textContent = JSON.stringify(res, null, 2);
+      toast(`Encrypted & saved Threads (${res.remote_account_id})`);
+      await refreshAll();
+    } catch (err) {
+      box.hidden = false;
+      box.textContent = err.message;
+      toast(err.message);
+    }
   });
 
   document.getElementById("sg-find-btn").addEventListener("click", async () => {

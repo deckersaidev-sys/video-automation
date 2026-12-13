@@ -1,6 +1,247 @@
 import { formatForMirror, sanitizeForFacebook } from "../captionSanitizer.js";
 import { PublishResult } from "./youtube.js";
 
+export function isNumericAssetId(val: unknown): val is string {
+  return typeof val === "string" && /^\d+$/.test(val.trim());
+}
+
+export interface MetaInspectedPage {
+  id: string;
+  name: string;
+  tasks: string[];
+  page_access_token: string;
+  instagram_business_account?: {
+    id: string;
+    username?: string;
+  } | null;
+}
+
+export interface MetaInspectResult {
+  ok: boolean;
+  user?: { id: string; name?: string };
+  app?: { id: string; name?: string; category?: string; raw?: Record<string, any> } | null;
+  debug?: {
+    app_id?: string;
+    type?: string;
+    application?: string;
+    is_valid?: boolean;
+    expires_at?: number;
+    data_access_expires_at?: number;
+    scopes?: string[];
+  } | null;
+  permissions: {
+    granted: string[];
+    missing_for_publishing: string[];
+  };
+  pages: MetaInspectedPage[];
+  error?: string;
+}
+
+export interface ThreadsInspectResult {
+  ok: boolean;
+  id?: string;
+  username?: string;
+  name?: string;
+  matched_expected_username: boolean;
+  publishing_limit?: {
+    checked: boolean;
+    quota_usage?: number;
+    config?: Record<string, any>;
+    error?: string;
+  };
+  error?: string;
+}
+
+export async function exchangeForLongLivedMetaToken(params: {
+  accessToken: string;
+  appId: string;
+  appSecret: string;
+  graphVersion?: string;
+}): Promise<{ ok: boolean; access_token?: string; expires_in?: number; error?: string }> {
+  const graphVer = params.graphVersion || process.env.META_GRAPH_VERSION || "v21.0";
+  const qs = new URLSearchParams({
+    grant_type: "fb_exchange_token",
+    client_id: params.appId,
+    client_secret: params.appSecret,
+    fb_exchange_token: params.accessToken,
+  });
+  const resp = await fetch(`https://graph.facebook.com/${graphVer}/oauth/access_token?${qs.toString()}`);
+  const data = (await resp.json()) as any;
+  if (!resp.ok || !data.access_token) {
+    return { ok: false, error: `Meta token exchange failed: ${data?.error?.message || JSON.stringify(data)}` };
+  }
+  return {
+    ok: true,
+    access_token: String(data.access_token),
+    expires_in: Number(data.expires_in || 5184000),
+  };
+}
+
+export async function inspectMetaAccessToken(params: {
+  accessToken: string;
+  appId?: string;
+  appSecret?: string;
+  graphVersion?: string;
+}): Promise<MetaInspectResult> {
+  const graphVer = params.graphVersion || process.env.META_GRAPH_VERSION || "v21.0";
+  const token = params.accessToken.trim();
+  if (!token) {
+    return {
+      ok: false,
+      permissions: { granted: [], missing_for_publishing: [] },
+      pages: [],
+      error: "Meta access token is empty",
+    };
+  }
+
+  const meResp = await fetch(
+    `https://graph.facebook.com/${graphVer}/me?fields=id,name&access_token=${encodeURIComponent(token)}`
+  );
+  const meData = (await meResp.json()) as any;
+  if (!meResp.ok || !isNumericAssetId(meData?.id)) {
+    return {
+      ok: false,
+      permissions: { granted: [], missing_for_publishing: [] },
+      pages: [],
+      error: `Meta /me lookup failed: ${meData?.error?.message || JSON.stringify(meData)}`,
+    };
+  }
+
+  const permResp = await fetch(
+    `https://graph.facebook.com/${graphVer}/me/permissions?access_token=${encodeURIComponent(token)}`
+  );
+  const permData = (await permResp.json()) as any;
+  const granted = Array.isArray(permData?.data)
+    ? permData.data.filter((p: any) => p.status === "granted" && typeof p.permission === "string").map((p: any) => p.permission)
+    : [];
+  const required = [
+    "pages_show_list",
+    "pages_read_engagement",
+    "pages_manage_posts",
+    "instagram_basic",
+    "instagram_content_publish",
+  ];
+  const missing = required.filter((r) => !granted.includes(r));
+
+  const accResp = await fetch(
+    `https://graph.facebook.com/${graphVer}/me/accounts?fields=id,name,access_token,tasks,instagram_business_account{id,username}&limit=100&access_token=${encodeURIComponent(token)}`
+  );
+  const accData = (await accResp.json()) as any;
+  if (!accResp.ok) {
+    return {
+      ok: false,
+      user: { id: String(meData.id), name: meData.name },
+      permissions: { granted, missing_for_publishing: missing },
+      pages: [],
+      error: `Meta /me/accounts failed: ${accData?.error?.message || JSON.stringify(accData)}`,
+    };
+  }
+
+  const pages: MetaInspectedPage[] = (Array.isArray(accData?.data) ? accData.data : [])
+    .filter((p: any) => isNumericAssetId(p?.id))
+    .map((p: any) => ({
+      id: String(p.id),
+      name: String(p.name || ""),
+      tasks: Array.isArray(p.tasks) ? p.tasks : [],
+      page_access_token: String(p.access_token || ""),
+      instagram_business_account: isNumericAssetId(p?.instagram_business_account?.id)
+        ? {
+            id: String(p.instagram_business_account.id),
+            username: p.instagram_business_account.username,
+          }
+        : null,
+    }));
+
+  let debug: MetaInspectResult["debug"] = null;
+  let app: MetaInspectResult["app"] = null;
+  if (params.appId && params.appSecret) {
+    const appTok = `${params.appId}|${params.appSecret}`;
+    const [dbgResp, appResp] = await Promise.all([
+      fetch(
+        `https://graph.facebook.com/${graphVer}/debug_token?input_token=${encodeURIComponent(token)}&access_token=${encodeURIComponent(appTok)}`
+      ).catch(() => null),
+      fetch(
+        `https://graph.facebook.com/${graphVer}/${params.appId}?fields=id,name,category,link&access_token=${encodeURIComponent(appTok)}`
+      ).catch(() => null),
+    ]);
+    if (dbgResp?.ok) {
+      const dbgJson = (await dbgResp.json()) as any;
+      if (dbgJson?.data) debug = dbgJson.data;
+    }
+    if (appResp?.ok) {
+      const appJson = (await appResp.json()) as any;
+      if (appJson?.id) app = { id: String(appJson.id), name: appJson.name, category: appJson.category, raw: appJson };
+    }
+  }
+
+  return {
+    ok: true,
+    user: { id: String(meData.id), name: meData.name },
+    app,
+    debug,
+    permissions: { granted, missing_for_publishing: missing },
+    pages,
+  };
+}
+
+export async function inspectThreadsAccessToken(params: {
+  accessToken: string;
+  expectedUsername?: string;
+}): Promise<ThreadsInspectResult> {
+  const token = params.accessToken.trim();
+  if (!token) {
+    return { ok: false, matched_expected_username: false, error: "Threads access token is empty" };
+  }
+
+  const meResp = await fetch(
+    `https://graph.threads.net/v1.0/me?fields=id,username,name&access_token=${encodeURIComponent(token)}`
+  );
+  const meData = (await meResp.json()) as any;
+  if (!meResp.ok || !isNumericAssetId(meData?.id)) {
+    return {
+      ok: false,
+      matched_expected_username: false,
+      error: `Threads /me lookup failed: ${meData?.error?.message || JSON.stringify(meData)}`,
+    };
+  }
+
+  const expectedNorm = (params.expectedUsername || "curio3dlab").replace(/^@/, "").trim().toLowerCase();
+  const actualNorm = String(meData.username || "").replace(/^@/, "").trim().toLowerCase();
+  const matched = Boolean(actualNorm) && actualNorm === expectedNorm;
+
+  let publishingLimit: ThreadsInspectResult["publishing_limit"] = { checked: false };
+  try {
+    const limResp = await fetch(
+      `https://graph.threads.net/v1.0/${meData.id}/threads_publishing_limit?fields=quota_usage,config&access_token=${encodeURIComponent(token)}`
+    );
+    const limData = (await limResp.json()) as any;
+    const item = Array.isArray(limData?.data) ? limData.data[0] : limData;
+    if (limResp.ok) {
+      publishingLimit = {
+        checked: true,
+        quota_usage: typeof item?.quota_usage === "number" ? item.quota_usage : 0,
+        config: item?.config,
+      };
+    } else {
+      publishingLimit = {
+        checked: false,
+        error: limData?.error?.message || JSON.stringify(limData),
+      };
+    }
+  } catch (err: any) {
+    publishingLimit = { checked: false, error: err?.message || String(err) };
+  }
+
+  return {
+    ok: true,
+    id: String(meData.id),
+    username: meData.username,
+    name: meData.name,
+    matched_expected_username: matched,
+    publishing_limit: publishingLimit,
+  };
+}
+
 export async function publishInstagramReel(params: {
   igUserId: string;
   videoPublicUrl: string;
@@ -13,8 +254,8 @@ export async function publishInstagramReel(params: {
     const id = `ig_dry_${params.jobIdStr.slice(0, 10)}`;
     return { ok: true, remotePostId: id, liveUrl: `https://www.instagram.com/reel/${id}/` };
   }
-  if (!params.accessToken || !params.igUserId) {
-    return { ok: false, error: "Instagram token or IG user ID missing" };
+  if (!params.accessToken || !isNumericAssetId(params.igUserId)) {
+    return { ok: false, error: `Instagram token missing or non-numeric IG user ID: ${params.igUserId || "(empty)"}` };
   }
   if (!params.videoPublicUrl.startsWith("https://")) {
     return { ok: false, error: "Instagram Reels Graph API requires a public HTTPS video URL (set R2)" };
@@ -76,8 +317,8 @@ export async function publishFacebookReel(params: {
     const id = `fb_dry_${params.jobIdStr.slice(0, 10)}`;
     return { ok: true, remotePostId: id, liveUrl: `https://www.facebook.com/reel/${id}` };
   }
-  if (!params.accessToken || !params.pageId) {
-    return { ok: false, error: "Facebook Page token or Page ID missing" };
+  if (!params.accessToken || !isNumericAssetId(params.pageId)) {
+    return { ok: false, error: `Facebook Page token missing or non-numeric Page ID: ${params.pageId || "(empty)"}` };
   }
 
   const graphVer = process.env.META_GRAPH_VERSION || "v21.0";
@@ -111,8 +352,8 @@ export async function publishThreadsPost(params: {
     const id = `th_dry_${params.jobIdStr.slice(0, 10)}`;
     return { ok: true, remotePostId: id, liveUrl: `https://www.threads.net/@curio3dlab/post/${id}` };
   }
-  if (!params.accessToken || !params.threadsUserId) {
-    return { ok: false, error: "Threads token or user ID missing" };
+  if (!params.accessToken || !isNumericAssetId(params.threadsUserId)) {
+    return { ok: false, error: `Threads token missing or non-numeric Threads user ID: ${params.threadsUserId || "(empty)"}` };
   }
 
   const { mainText, replyText } = formatForMirror({

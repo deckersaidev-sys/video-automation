@@ -44,6 +44,8 @@ export const DestinationSchema = z.object({
   hub: z.string().optional(),
   handle: z.string().optional(),
   page_id: z.string().optional(),
+  ig_user_id: z.string().optional(),
+  threads_user_id: z.string().optional(),
   mode: z.string().default("native_mp4"),
   verified: z.boolean().default(false),
 });

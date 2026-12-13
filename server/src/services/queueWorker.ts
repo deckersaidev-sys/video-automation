@@ -24,14 +24,15 @@ function extractDebateQuestion(caption: string): string {
   return qLine || "";
 }
 
-function getTokenForKey(db: AppDb, key: string, encryptionKey: string): { access?: string; refresh?: string } {
+function getTokenForKey(db: AppDb, key: string, encryptionKey: string): { access?: string; refresh?: string; remoteAccountId?: string } {
   const row = db
-    .prepare(`SELECT access_token_enc, refresh_token_enc FROM oauth_tokens WHERE account_key = ?`)
-    .get(key) as { access_token_enc: string; refresh_token_enc: string } | undefined;
+    .prepare(`SELECT access_token_enc, refresh_token_enc, remote_account_id FROM oauth_tokens WHERE account_key = ?`)
+    .get(key) as { access_token_enc: string; refresh_token_enc: string; remote_account_id?: string } | undefined;
   if (!row) return {};
   return {
     access: row.access_token_enc ? decryptToken(row.access_token_enc, encryptionKey) : undefined,
     refresh: row.refresh_token_enc ? decryptToken(row.refresh_token_enc, encryptionKey) : undefined,
+    remoteAccountId: row.remote_account_id || undefined,
   };
 }
 
@@ -153,8 +154,9 @@ export async function runQueueTick(
           dryRun: env.dryRun,
         });
       } else if (post.platform === "instagram") {
+        const igUserId = tokens.remoteAccountId || chConfig.destinations.instagram?.ig_user_id || "";
         res = await publishInstagramReel({
-          igUserId: chConfig.destinations.instagram?.handle || post.integration_key,
+          igUserId,
           videoPublicUrl: post.video_url,
           caption: post.caption,
           accessToken: tokens.access,
@@ -162,8 +164,14 @@ export async function runQueueTick(
           jobIdStr: post.content_id,
         });
       } else if (post.platform === "facebook") {
+        const fbHubKey = chConfig.destinations.facebook?.hub;
+        const fbPageId =
+          tokens.remoteAccountId ||
+          chConfig.destinations.facebook?.page_id ||
+          (fbHubKey ? configs.channelsFile.shared_hubs[fbHubKey]?.page_id : "") ||
+          "";
         res = await publishFacebookReel({
-          pageId: chConfig.destinations.facebook?.page_id || post.integration_key,
+          pageId: fbPageId,
           videoPublicUrl: post.video_url,
           caption: post.caption,
           forbiddenTerms: configs.policy.caption_rules.facebook_forbidden_internal_terms,
@@ -172,8 +180,15 @@ export async function runQueueTick(
           jobIdStr: post.content_id,
         });
       } else if (post.platform === "threads") {
+        const thHubKey = chConfig.destinations.threads?.hub;
+        const thUserId =
+          tokens.remoteAccountId ||
+          chConfig.destinations.threads?.threads_user_id ||
+          (thHubKey ? configs.channelsFile.shared_hubs[thHubKey]?.threads_user_id : "") ||
+          configs.channelsFile.shared_hubs.threads?.threads_user_id ||
+          "";
         res = await publishThreadsPost({
-          threadsUserId: chConfig.destinations.threads?.integration_id || post.integration_key,
+          threadsUserId: thUserId,
           caption: post.caption,
           videoPublicUrl: post.video_url,
           youtubeUrl: ytLiveUrl,

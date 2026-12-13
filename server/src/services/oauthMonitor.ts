@@ -53,7 +53,6 @@ export async function checkAndRefreshTokens(
     .all() as Array<any>;
 
   const nowMs = Date.now();
-  const soonThresholdMs = 24 * 3600 * 1000;
   const expiringSoon: string[] = [];
   const refreshed: string[] = [];
 
@@ -61,11 +60,17 @@ export async function checkAndRefreshTokens(
     if (!row.expires_at) continue;
     const expMs = new Date(row.expires_at).getTime();
     const remaining = expMs - nowMs;
+    const soonThresholdMs =
+      row.provider === "youtube" && row.refresh_token_enc
+        ? 15 * 60 * 1000
+        : row.provider === "threads"
+          ? 7 * 24 * 3600 * 1000
+          : 24 * 3600 * 1000;
 
     if (remaining > soonThresholdMs) continue;
 
-    // Attempt Google OAuth refresh if configured
-    if (row.provider === "youtube" && row.refresh_token_enc && process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET && !opts.dryRun) {
+    // Attempt Google OAuth refresh if configured (auth refresh only, never publishes content)
+    if (row.provider === "youtube" && row.refresh_token_enc && process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET) {
       try {
         const refreshTok = decryptToken(row.refresh_token_enc, opts.encryptionKey || "");
         const body = new URLSearchParams({
@@ -79,6 +84,31 @@ export async function checkAndRefreshTokens(
           const data = (await r.json()) as any;
           const newExp = new Date(Date.now() + Number(data.expires_in || 3600) * 1000).toISOString();
           const encAccess = encryptToken(data.access_token, opts.encryptionKey || "");
+          db.prepare(
+            `UPDATE oauth_tokens SET access_token_enc = ?, expires_at = ?, status = 'connected', last_error = NULL, updated_at = ? WHERE id = ?`
+          ).run(encAccess, newExp, new Date().toISOString(), row.id);
+          refreshed.push(row.account_key);
+          continue;
+        }
+      } catch (err: any) {
+        db.prepare(`UPDATE oauth_tokens SET last_error = ?, updated_at = ? WHERE id = ?`).run(
+          err.message,
+          new Date().toISOString(),
+          row.id
+        );
+      }
+    }
+
+    // Attempt Threads 60-day long-lived token refresh if expiring within 7d
+    if (row.provider === "threads" && row.access_token_enc && remaining > 0) {
+      try {
+        const currentTok = decryptToken(row.access_token_enc, opts.encryptionKey || "");
+        const url = `https://graph.threads.net/refresh_access_token?grant_type=th_refresh_token&access_token=${encodeURIComponent(currentTok)}`;
+        const r = await fetch(url);
+        if (r.ok) {
+          const data = (await r.json()) as any;
+          const newExp = new Date(Date.now() + Number(data.expires_in || 5184000) * 1000).toISOString();
+          const encAccess = encryptToken(data.access_token || currentTok, opts.encryptionKey || "");
           db.prepare(
             `UPDATE oauth_tokens SET access_token_enc = ?, expires_at = ?, status = 'connected', last_error = NULL, updated_at = ? WHERE id = ?`
           ).run(encAccess, newExp, new Date().toISOString(), row.id);

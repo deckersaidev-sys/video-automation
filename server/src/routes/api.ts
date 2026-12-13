@@ -4,12 +4,18 @@ import { google } from "googleapis";
 import { z } from "zod";
 import { AppConfigs, EnvConfig } from "../config.js";
 import { AppDb, getGlobalPause, setGlobalPause } from "../db/database.js";
-import { approveJobManually, registerAndEvaluateJob, rejectJob } from "../services/approvalRamp.js";
+import { appendAudit, approveJobManually, registerAndEvaluateJob, rejectJob } from "../services/approvalRamp.js";
 import { sanitizeForFacebook } from "../services/captionSanitizer.js";
 import { evaluateExperiments } from "../services/experimentEngine.js";
 import { computeSeriesScoreboard, evaluateCollaborations, findLongformCandidates } from "../services/growthManager.js";
-import { checkAndRefreshTokens, encryptToken } from "../services/oauthMonitor.js";
-import { publishThreadsPost } from "../services/publishers/meta.js";
+import { checkAndRefreshTokens, decryptToken, encryptToken } from "../services/oauthMonitor.js";
+import {
+  exchangeForLongLivedMetaToken,
+  inspectMetaAccessToken,
+  inspectThreadsAccessToken,
+  MetaInspectedPage,
+  publishThreadsPost,
+} from "../services/publishers/meta.js";
 import { runQueueTick } from "../services/queueWorker.js";
 import { findNextLegalSlot, validateSlot } from "../services/slotGuard.js";
 
@@ -101,7 +107,9 @@ export function registerApiRoutes(
   app.get("/api/channels", async () => {
     const channels = db.prepare(`SELECT * FROM channels ORDER BY brand_name ASC`).all() as Array<any>;
     const tokens = db
-      .prepare(`SELECT id, provider, account_key, channel_slug, expires_at, status, last_error, updated_at FROM oauth_tokens`)
+      .prepare(
+        `SELECT id, provider, account_key, channel_slug, remote_account_id, remote_account_name, expires_at, scopes, status, last_error, updated_at FROM oauth_tokens`
+      )
       .all() as Array<any>;
     return {
       channels: channels.map((c) => ({
@@ -141,39 +149,376 @@ export function registerApiRoutes(
     return db.prepare(`SELECT * FROM channels WHERE slug = ?`).get(slug);
   });
 
+  const upsertOauthToken = db.prepare(
+    `INSERT INTO oauth_tokens (
+       provider, account_key, channel_slug, remote_account_id, remote_account_name,
+       access_token_enc, refresh_token_enc, expires_at, scopes, status, last_error, updated_at
+     )
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'connected', NULL, ?)
+     ON CONFLICT(provider, account_key) DO UPDATE SET
+       channel_slug = excluded.channel_slug,
+       remote_account_id = COALESCE(NULLIF(excluded.remote_account_id, ''), oauth_tokens.remote_account_id),
+       remote_account_name = COALESCE(NULLIF(excluded.remote_account_name, ''), oauth_tokens.remote_account_name),
+       access_token_enc = excluded.access_token_enc,
+       refresh_token_enc = COALESCE(NULLIF(excluded.refresh_token_enc, ''), oauth_tokens.refresh_token_enc),
+       expires_at = excluded.expires_at,
+       scopes = COALESCE(NULLIF(excluded.scopes, ''), oauth_tokens.scopes),
+       status = 'connected',
+       last_error = NULL,
+       updated_at = excluded.updated_at`
+  );
+
   app.post("/api/oauth/connect", async (req) => {
     const body = z
       .object({
         provider: z.string(),
         account_key: z.string(),
         channel_slug: z.string().nullable().optional(),
+        remote_account_id: z.string().default(""),
+        remote_account_name: z.string().default(""),
+        scopes: z.string().default(""),
         access_token: z.string().default(""),
         refresh_token: z.string().default(""),
-        expires_in_seconds: z.number().default(3600 * 24 * 60),
+        expires_in_seconds: z.number().nullable().optional(),
       })
       .parse(req.body);
-    const expIso = new Date(Date.now() + body.expires_in_seconds * 1000).toISOString();
+    const expIso =
+      body.expires_in_seconds === null
+        ? null
+        : new Date(Date.now() + (body.expires_in_seconds ?? 3600 * 24 * 60) * 1000).toISOString();
     const now = new Date().toISOString();
-    db.prepare(
-      `INSERT INTO oauth_tokens (provider, account_key, channel_slug, access_token_enc, refresh_token_enc, expires_at, status, last_error, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'connected', NULL, ?)
-       ON CONFLICT(provider, account_key) DO UPDATE SET
-         access_token_enc = excluded.access_token_enc,
-         refresh_token_enc = excluded.refresh_token_enc,
-         expires_at = excluded.expires_at,
-         status = 'connected',
-         last_error = NULL,
-         updated_at = excluded.updated_at`
-    ).run(
+    upsertOauthToken.run(
       body.provider,
       body.account_key,
       body.channel_slug || null,
+      body.remote_account_id,
+      body.remote_account_name,
       encryptToken(body.access_token, env.tokenEncryptionKey),
       encryptToken(body.refresh_token, env.tokenEncryptionKey),
       expIso,
+      body.scopes,
       now
     );
-    return { ok: true, account_key: body.account_key, expires_at: expIso };
+    return {
+      ok: true,
+      account_key: body.account_key,
+      remote_account_id: body.remote_account_id,
+      remote_account_name: body.remote_account_name,
+      expires_at: expIso,
+    };
+  });
+
+  function mapMetaAssets(pages: MetaInspectedPage[]) {
+    const fbTargets: Array<{
+      account_key: string;
+      channel_slug: string | null;
+      expected_page_id: string;
+      brand_name: string;
+      matched_page?: MetaInspectedPage;
+    }> = [];
+
+    const hub3d = configs.channelsFile.shared_hubs.facebook_3d_hub;
+    if (hub3d) {
+      fbTargets.push({
+        account_key: "hub:facebook_3d_hub",
+        channel_slug: null,
+        expected_page_id: hub3d.page_id || "",
+        brand_name: hub3d.brand_name || "Curio 3D Lab",
+      });
+    }
+    for (const ch of Object.values(configs.channelsFile.channels)) {
+      if (ch.destinations.facebook && !ch.destinations.facebook.hub) {
+        fbTargets.push({
+          account_key: `${ch.slug}:facebook`,
+          channel_slug: ch.slug,
+          expected_page_id: ch.destinations.facebook.page_id || "",
+          brand_name: ch.brand_name,
+        });
+      }
+    }
+
+    const usedPageIds = new Set<string>();
+    for (const t of fbTargets) {
+      if (t.expected_page_id) {
+        const hit = pages.find((p) => p.id === t.expected_page_id && !usedPageIds.has(p.id));
+        if (hit) {
+          t.matched_page = hit;
+          usedPageIds.add(hit.id);
+        }
+      }
+    }
+    for (const t of fbTargets) {
+      if (!t.matched_page) {
+        const normBrand = t.brand_name.trim().toLowerCase();
+        const hit = pages.find(
+          (p) => !usedPageIds.has(p.id) && p.name.trim().toLowerCase() === normBrand
+        );
+        if (hit) {
+          t.matched_page = hit;
+          usedPageIds.add(hit.id);
+        }
+      }
+    }
+
+    const igTargets: Array<{
+      account_key: string;
+      channel_slug: string;
+      expected_handle: string;
+      linked_page?: MetaInspectedPage;
+    }> = [];
+    for (const ch of Object.values(configs.channelsFile.channels)) {
+      if (ch.destinations.instagram) {
+        const normHandle = (ch.destinations.instagram.handle || "").replace(/^@/, "").trim().toLowerCase();
+        const byHandle = pages.find(
+          (p) =>
+            p.instagram_business_account &&
+            (p.instagram_business_account.username || "").replace(/^@/, "").trim().toLowerCase() === normHandle
+        );
+        const fbSibling = fbTargets.find((f) => f.channel_slug === ch.slug)?.matched_page;
+        const hit = byHandle || (fbSibling?.instagram_business_account ? fbSibling : undefined);
+        igTargets.push({
+          account_key: `${ch.slug}:instagram`,
+          channel_slug: ch.slug,
+          expected_handle: ch.destinations.instagram.handle || "",
+          linked_page: hit,
+        });
+      }
+    }
+
+    return { fbTargets, igTargets };
+  }
+
+  app.post("/api/oauth/meta/inspect", async (req, reply) => {
+    const body = z.object({ access_token: z.string().min(10) }).parse(req.body);
+    const info = await inspectMetaAccessToken({
+      accessToken: body.access_token,
+      appId: process.env.META_APP_ID,
+      appSecret: process.env.META_APP_SECRET,
+    });
+    if (!info.ok) {
+      return reply.code(400).send({ error: info.error, permissions: info.permissions });
+    }
+    const { fbTargets, igTargets } = mapMetaAssets(info.pages);
+    return {
+      ok: true,
+      app_id: process.env.META_APP_ID || info.debug?.app_id || "2098118924221538",
+      app: info.app ? { id: info.app.id, name: info.app.name, category: info.app.category } : null,
+      debug: info.debug,
+      user: info.user,
+      permissions: info.permissions,
+      mapped_facebook: fbTargets.map((t) => ({
+        account_key: t.account_key,
+        channel_slug: t.channel_slug,
+        expected_page_id: t.expected_page_id || null,
+        brand_name: t.brand_name,
+        matched: Boolean(t.matched_page),
+        remote_account_id: t.matched_page?.id || null,
+        remote_account_name: t.matched_page?.name || null,
+        tasks: t.matched_page?.tasks || [],
+      })),
+      mapped_instagram: igTargets.map((t) => ({
+        account_key: t.account_key,
+        channel_slug: t.channel_slug,
+        expected_handle: t.expected_handle,
+        matched: Boolean(t.linked_page?.instagram_business_account),
+        remote_account_id: t.linked_page?.instagram_business_account?.id || null,
+        remote_account_name: t.linked_page?.instagram_business_account?.username
+          ? `@${t.linked_page.instagram_business_account.username.replace(/^@/, "")}`
+          : null,
+        linked_page_id: t.linked_page?.id || null,
+      })),
+      visible_pages: info.pages.map(({ page_access_token: _tok, ...safe }) => safe),
+    };
+  });
+
+  app.post("/api/oauth/meta/connect", async (req, reply) => {
+    const body = z
+      .object({
+        access_token: z.string().min(10),
+        confirm: z.boolean().default(false),
+      })
+      .parse(req.body);
+    if (!body.confirm) {
+      return reply.code(400).send({ error: "Explicit authorization confirm=true required to save Meta tokens" });
+    }
+
+    let userToken = body.access_token.trim();
+    let userExpiresIn: number | null = null;
+    if (process.env.META_APP_ID && process.env.META_APP_SECRET) {
+      const exch = await exchangeForLongLivedMetaToken({
+        accessToken: userToken,
+        appId: process.env.META_APP_ID,
+        appSecret: process.env.META_APP_SECRET,
+      });
+      if (exch.ok && exch.access_token) {
+        userToken = exch.access_token;
+        userExpiresIn = exch.expires_in ?? 5184000;
+      }
+    }
+
+    const info = await inspectMetaAccessToken({
+      accessToken: userToken,
+      appId: process.env.META_APP_ID,
+      appSecret: process.env.META_APP_SECRET,
+    });
+    if (!info.ok) {
+      return reply.code(400).send({ error: info.error, permissions: info.permissions });
+    }
+
+    if (!userExpiresIn && info.debug?.expires_at && info.debug.expires_at > 0) {
+      const diff = info.debug.expires_at - Math.floor(Date.now() / 1000);
+      if (diff > 0) userExpiresIn = diff;
+    }
+
+    const { fbTargets, igTargets } = mapMetaAssets(info.pages);
+    const matchedFb = fbTargets.filter((t) => t.matched_page);
+    const matchedIg = igTargets.filter((t) => t.linked_page?.instagram_business_account);
+    if (matchedFb.length === 0 && matchedIg.length === 0) {
+      return reply.code(400).send({
+        error: "No expected CurioNila Facebook Pages or @curio_nila IG Business Account matched this token",
+        permissions: info.permissions,
+      });
+    }
+
+    const now = new Date().toISOString();
+    const scopesStr = info.permissions.granted.join(",");
+    const userExpIso = userExpiresIn ? new Date(Date.now() + userExpiresIn * 1000).toISOString() : null;
+    const connected: Array<{ provider: string; account_key: string; remote_account_id: string; remote_account_name: string }> = [];
+
+    for (const t of matchedFb) {
+      const page = t.matched_page!;
+      const tokToStore = page.page_access_token || userToken;
+      // Page access tokens derived from a long-lived user token do not expire; keep null unless short-lived only
+      const pageExpIso = page.page_access_token ? null : userExpIso;
+      upsertOauthToken.run(
+        "facebook",
+        t.account_key,
+        t.channel_slug,
+        page.id,
+        page.name,
+        encryptToken(tokToStore, env.tokenEncryptionKey),
+        "",
+        pageExpIso,
+        scopesStr,
+        now
+      );
+      connected.push({
+        provider: "facebook",
+        account_key: t.account_key,
+        remote_account_id: page.id,
+        remote_account_name: page.name,
+      });
+    }
+
+    for (const t of matchedIg) {
+      const ig = t.linked_page!.instagram_business_account!;
+      const igHandle = `@${(ig.username || t.expected_handle || "curio_nila").replace(/^@/, "")}`;
+      upsertOauthToken.run(
+        "instagram",
+        t.account_key,
+        t.channel_slug,
+        ig.id,
+        igHandle,
+        encryptToken(userToken, env.tokenEncryptionKey),
+        "",
+        userExpIso,
+        scopesStr,
+        now
+      );
+      connected.push({
+        provider: "instagram",
+        account_key: t.account_key,
+        remote_account_id: ig.id,
+        remote_account_name: igHandle,
+      });
+    }
+
+    appendAudit(db, "owner", "oauth_meta_connected", "meta_hubs", "", {
+      connected_count: connected.length,
+      accounts: connected.map((c) => `${c.account_key}=${c.remote_account_id}`),
+    });
+
+    const missing = [
+      ...fbTargets.filter((t) => !t.matched_page).map((t) => `${t.account_key} (${t.brand_name})`),
+      ...igTargets.filter((t) => !t.linked_page?.instagram_business_account).map((t) => `${t.account_key} (${t.expected_handle})`),
+    ];
+
+    return {
+      ok: true,
+      connected,
+      missing,
+      permissions: info.permissions,
+    };
+  });
+
+  app.post("/api/oauth/threads/connect", async (req, reply) => {
+    const body = z
+      .object({
+        access_token: z.string().min(10),
+        verify_only: z.boolean().default(false),
+        expected_username: z.string().default("curio3dlab"),
+        expires_in_seconds: z.number().int().positive().default(60 * 86400),
+      })
+      .parse(req.body);
+
+    const info = await inspectThreadsAccessToken({
+      accessToken: body.access_token,
+      expectedUsername: body.expected_username,
+    });
+    if (!info.ok || !info.id) {
+      return reply.code(400).send({ error: info.error || "Threads verification failed" });
+    }
+    if (!info.matched_expected_username) {
+      return reply.code(400).send({
+        error: `Threads handle mismatch: authorized @${info.username || "unknown"}, expected @${body.expected_username.replace(/^@/, "")}`,
+        remote_account_id: info.id,
+        remote_account_name: info.username ? `@${info.username}` : "",
+      });
+    }
+
+    const normHandle = `@${(info.username || body.expected_username).replace(/^@/, "")}`;
+    if (body.verify_only) {
+      return {
+        ok: true,
+        verify_only: true,
+        account_key: "hub:threads",
+        remote_account_id: info.id,
+        remote_account_name: normHandle,
+        publishing_limit: info.publishing_limit,
+      };
+    }
+
+    const expIso = new Date(Date.now() + body.expires_in_seconds * 1000).toISOString();
+    const scopes = info.publishing_limit?.checked ? "threads_basic,threads_content_publish" : "threads_basic";
+    upsertOauthToken.run(
+      "threads",
+      "hub:threads",
+      null,
+      info.id,
+      normHandle,
+      encryptToken(body.access_token.trim(), env.tokenEncryptionKey),
+      "",
+      expIso,
+      scopes,
+      new Date().toISOString()
+    );
+
+    appendAudit(db, "owner", "oauth_threads_connected", "hub:threads", "", {
+      remote_account_id: info.id,
+      remote_account_name: normHandle,
+      expires_at: expIso,
+    });
+
+    return {
+      ok: true,
+      verify_only: false,
+      account_key: "hub:threads",
+      remote_account_id: info.id,
+      remote_account_name: normHandle,
+      expires_at: expIso,
+      scopes,
+      publishing_limit: info.publishing_limit,
+    };
   });
 
   app.get("/api/oauth/google/url", async (req, reply) => {
@@ -507,14 +852,20 @@ export function registerApiRoutes(
     if (!row) return reply.code(404).send({ error: "Poll not found" });
     const payload = JSON.parse(row.threads_api_payload_json);
     const tok = db
-      .prepare(`SELECT access_token_enc FROM oauth_tokens WHERE provider = 'threads' AND status = 'connected' LIMIT 1`)
-      .get() as { access_token_enc?: string } | undefined;
+      .prepare(
+        `SELECT access_token_enc, remote_account_id FROM oauth_tokens WHERE provider = 'threads' AND status IN ('connected', 'expiring_soon') LIMIT 1`
+      )
+      .get() as { access_token_enc?: string; remote_account_id?: string } | undefined;
+
+    const decryptedToken = tok?.access_token_enc ? decryptToken(tok.access_token_enc, env.tokenEncryptionKey) : undefined;
+    const threadsUserId =
+      tok?.remote_account_id || configs.channelsFile.shared_hubs.threads?.threads_user_id || "";
 
     const pub = await publishThreadsPost({
-      threadsUserId: configs.channelsFile.shared_hubs.threads?.handle || "curio3dlab",
+      threadsUserId,
       caption: payload.text,
       pollAttachment: payload.poll_attachment,
-      accessToken: tok?.access_token_enc,
+      accessToken: decryptedToken,
       dryRun: env.dryRun,
       jobIdStr: `poll_${id}`,
     });

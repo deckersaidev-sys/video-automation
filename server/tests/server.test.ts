@@ -2,12 +2,15 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { loadConfigs, resolveDefaultDataDir } from "../src/config.js";
 import { openDatabase, setGlobalPause } from "../src/db/database.js";
 import { buildServer } from "../src/index.js";
 import { approveJobManually, registerAndEvaluateJob } from "../src/services/approvalRamp.js";
 import { formatForYouTube, sanitizeForFacebook } from "../src/services/captionSanitizer.js";
+import { decryptToken } from "../src/services/oauthMonitor.js";
+import { publishFacebookReel, publishInstagramReel, publishThreadsPost } from "../src/services/publishers/meta.js";
 import { runQueueTick } from "../src/services/queueWorker.js";
 import { validateSlot } from "../src/services/slotGuard.js";
 
@@ -479,5 +482,288 @@ test("resolveDefaultDataDir persists Hostinger data outside rotating hbuilds ver
     "/home/u123456/domains/vantalume.com/curionila-data"
   );
 });
+
+test("Meta /inspect & /connect verify Pages + @curio_nila IG ID, encrypt tokens, and strip raw tokens", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "curionila-meta-"));
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: any) => {
+    const u = String(input);
+    if (u.includes("/me?fields=id,name")) {
+      return new Response(JSON.stringify({ id: "99887766", name: "Owner" }), { status: 200 });
+    }
+    if (u.includes("/me/permissions")) {
+      return new Response(
+        JSON.stringify({
+          data: [
+            { permission: "pages_show_list", status: "granted" },
+            { permission: "pages_read_engagement", status: "granted" },
+            { permission: "pages_manage_posts", status: "granted" },
+            { permission: "instagram_basic", status: "granted" },
+            { permission: "instagram_content_publish", status: "granted" },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    if (u.includes("/me/accounts")) {
+      return new Response(
+        JSON.stringify({
+          data: [
+            { id: "61597448902045", name: "Curio 3D Lab", access_token: "page-tok-3d", tasks: ["MANAGE", "CREATE_CONTENT"] },
+            {
+              id: "61597130518572",
+              name: "CurioNila",
+              access_token: "page-tok-main",
+              tasks: ["MANAGE", "CREATE_CONTENT"],
+              instagram_business_account: { id: "17841499887766", username: "curio_nila" },
+            },
+            { id: "61597115224422", name: "CurioNila Pets", access_token: "page-tok-pets", tasks: ["MANAGE", "CREATE_CONTENT"] },
+            { id: "61597999999999", name: "Mazhavara Stories", access_token: "page-tok-mazha", tasks: ["MANAGE", "CREATE_CONTENT"] },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    throw new Error(`Unexpected fetch URL: ${u}`);
+  }) as typeof fetch;
+
+  const encKey = "0123456789abcdef0123456789abcdef";
+  const dbPath = path.join(dir, "meta.sqlite");
+  const { app, db } = buildServer({
+    dbPath,
+    mediaDir: path.join(dir, "media"),
+    dryRun: true,
+    enableCron: false,
+    studioApiSecret: "meta-sec",
+    tokenEncryptionKey: encKey,
+  });
+
+  try {
+    const inspectRes = await app.inject({
+      method: "POST",
+      url: "/api/oauth/meta/inspect",
+      headers: { "x-studio-secret": "meta-sec" },
+      payload: { access_token: "meta-user-secret-token-xyz" },
+    });
+    assert.equal(inspectRes.statusCode, 200);
+    const insp = inspectRes.json();
+    assert.equal(insp.mapped_facebook.filter((m: any) => m.matched).length, 4);
+    assert.equal(insp.mapped_instagram[0].remote_account_id, "17841499887766");
+    assert.equal(inspectRes.payload.includes("page-tok-"), false);
+    assert.equal(inspectRes.payload.includes("meta-user-secret-token"), false);
+
+    // Must require explicit confirm=true
+    const unconfirmed = await app.inject({
+      method: "POST",
+      url: "/api/oauth/meta/connect",
+      headers: { "x-studio-secret": "meta-sec" },
+      payload: { access_token: "meta-user-secret-token-xyz" },
+    });
+    assert.equal(unconfirmed.statusCode, 400);
+
+    const connRes = await app.inject({
+      method: "POST",
+      url: "/api/oauth/meta/connect",
+      headers: { "x-studio-secret": "meta-sec" },
+      payload: { access_token: "meta-user-secret-token-xyz", confirm: true },
+    });
+    assert.equal(connRes.statusCode, 200);
+    const conn = connRes.json();
+    assert.equal(conn.connected.length, 5);
+    assert.equal(conn.missing.length, 0);
+    assert.equal(connRes.payload.includes("page-tok-"), false);
+
+    const igRow = db
+      .prepare(`SELECT remote_account_id, access_token_enc FROM oauth_tokens WHERE account_key = 'curionila-main:instagram'`)
+      .get() as { remote_account_id: string; access_token_enc: string };
+    assert.equal(igRow.remote_account_id, "17841499887766");
+    assert.ok(igRow.access_token_enc.startsWith("enc:v1:"));
+    assert.equal(decryptToken(igRow.access_token_enc, encKey), "meta-user-secret-token-xyz");
+
+    const mazRow = db
+      .prepare(`SELECT remote_account_id, access_token_enc FROM oauth_tokens WHERE account_key = 'mazhavara-stories:facebook'`)
+      .get() as { remote_account_id: string; access_token_enc: string };
+    assert.equal(mazRow.remote_account_id, "61597999999999");
+    assert.equal(decryptToken(mazRow.access_token_enc, encKey), "page-tok-mazha");
+  } finally {
+    globalThis.fetch = origFetch;
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Threads /connect enforces @curio3dlab match, encrypts token + numeric ID, and /polls/:id/publish-threads decrypts it", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "curionila-th-"));
+  const origFetch = globalThis.fetch;
+  const capturedCalls: Array<{ url: string; body?: any }> = [];
+
+  let mockHandle = "wronguser";
+  globalThis.fetch = (async (input: any, init?: RequestInit) => {
+    const url = String(input);
+    const bodyObj = init?.body ? JSON.parse(String(init.body)) : undefined;
+    capturedCalls.push({ url, body: bodyObj });
+
+    if (url.startsWith("https://graph.threads.net/v1.0/me")) {
+      return new Response(JSON.stringify({ id: "26112233445566", username: mockHandle, name: "Curio 3D Lab" }), {
+        status: 200,
+      });
+    }
+    if (url.includes("/threads_publishing_limit")) {
+      return new Response(JSON.stringify({ data: [{ quota_usage: 0, config: { quota_total: 250 } }] }), {
+        status: 200,
+      });
+    }
+    if (url.endsWith("/26112233445566/threads")) {
+      return new Response(JSON.stringify({ id: "th_container_123" }), { status: 200 });
+    }
+    if (url.endsWith("/26112233445566/threads_publish")) {
+      return new Response(JSON.stringify({ id: "th_post_999" }), { status: 200 });
+    }
+    throw new Error(`Unexpected fetch URL: ${url}`);
+  }) as typeof fetch;
+
+  const encKey = "fedcba9876543210fedcba9876543210";
+  const { app, db } = buildServer({
+    dbPath: path.join(dir, "th.sqlite"),
+    mediaDir: path.join(dir, "media"),
+    dryRun: false,
+    enableCron: false,
+    studioApiSecret: "th-sec",
+    tokenEncryptionKey: encKey,
+  });
+
+  try {
+    // Mismatch handle rejected
+    const badHandleRes = await app.inject({
+      method: "POST",
+      url: "/api/oauth/threads/connect",
+      headers: { "x-studio-secret": "th-sec" },
+      payload: { access_token: "threads-secret-token-abc", verify_only: false },
+    });
+    assert.equal(badHandleRes.statusCode, 400);
+
+    // verify_only does not persist
+    mockHandle = "curio3dlab";
+    const verifyRes = await app.inject({
+      method: "POST",
+      url: "/api/oauth/threads/connect",
+      headers: { "x-studio-secret": "th-sec" },
+      payload: { access_token: "threads-secret-token-abc", verify_only: true },
+    });
+    assert.equal(verifyRes.statusCode, 200);
+    assert.equal(verifyRes.json().remote_account_id, "26112233445566");
+    const preRow = db.prepare(`SELECT status FROM oauth_tokens WHERE account_key = 'hub:threads'`).get() as { status: string };
+    assert.equal(preRow.status, "disconnected");
+
+    // Persist encrypted token + numeric ID
+    const saveRes = await app.inject({
+      method: "POST",
+      url: "/api/oauth/threads/connect",
+      headers: { "x-studio-secret": "th-sec" },
+      payload: { access_token: "threads-secret-token-abc", verify_only: false },
+    });
+    assert.equal(saveRes.statusCode, 200);
+    assert.equal(saveRes.payload.includes("threads-secret-token"), false);
+
+    // Poll publish-threads must decrypt access_token_enc & use numeric 26112233445566
+    const pollCreate = await app.inject({
+      method: "POST",
+      url: "/api/polls",
+      headers: { "x-studio-secret": "th-sec" },
+      payload: {
+        channel_slug: "curionila-3d",
+        language: "es",
+        question: "Which mechanism next?",
+        options: [{ label: "Gears" }, { label: "Springs" }],
+        card_image_urls: [],
+        youtube_community_copy: "Vote below",
+        threads_api_payload: {
+          text: "Vote below",
+          poll_attachment: { option_a: "Gears", option_b: "Springs" },
+        },
+      },
+    });
+    assert.equal(pollCreate.statusCode, 201);
+    const pollId = pollCreate.json().id;
+
+    capturedCalls.length = 0;
+    const pollPub = await app.inject({
+      method: "POST",
+      url: `/api/polls/${pollId}/publish-threads`,
+      headers: { "x-studio-secret": "th-sec" },
+    });
+    assert.equal(pollPub.statusCode, 200);
+    assert.equal(capturedCalls[0].url, "https://graph.threads.net/v1.0/26112233445566/threads");
+    assert.equal(capturedCalls[0].body.access_token, "threads-secret-token-abc");
+  } finally {
+    globalThis.fetch = origFetch;
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Meta/Threads publishers reject non-numeric asset IDs and openDatabase migrates legacy oauth_tokens", async () => {
+  const igErr = await publishInstagramReel({
+    igUserId: "@curio_nila",
+    videoPublicUrl: "https://example.com/v.mp4",
+    caption: "hi",
+    accessToken: "tok",
+    dryRun: false,
+    jobIdStr: "j1",
+  });
+  assert.equal(igErr.ok, false);
+
+  const fbErr = await publishFacebookReel({
+    pageId: "hub:facebook_3d_hub",
+    videoPublicUrl: "https://example.com/v.mp4",
+    caption: "hi",
+    accessToken: "tok",
+    dryRun: false,
+    jobIdStr: "j2",
+  });
+  assert.equal(fbErr.ok, false);
+
+  const thErr = await publishThreadsPost({
+    threadsUserId: "cmxb2nnkq0001pha5l2t0fjqp",
+    caption: "hi",
+    accessToken: "tok",
+    dryRun: false,
+    jobIdStr: "j3",
+  });
+  assert.equal(thErr.ok, false);
+
+  // Verify legacy DB without remote_account_id upgrades cleanly
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "curionila-mig-"));
+  const dbPath = path.join(dir, "legacy.sqlite");
+  const legacy = new DatabaseSync(dbPath);
+  legacy.exec(`
+    CREATE TABLE oauth_tokens (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      provider TEXT NOT NULL,
+      account_key TEXT NOT NULL,
+      channel_slug TEXT,
+      access_token_enc TEXT NOT NULL DEFAULT '',
+      refresh_token_enc TEXT NOT NULL DEFAULT '',
+      expires_at TEXT,
+      scopes TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'disconnected',
+      last_error TEXT,
+      updated_at TEXT NOT NULL,
+      UNIQUE(provider, account_key)
+    );
+  `);
+  legacy.close();
+
+  const migrated = openDatabase(dbPath, loadConfigs());
+  try {
+    const cols = migrated.prepare(`PRAGMA table_info(oauth_tokens)`).all() as Array<{ name: string }>;
+    assert.ok(cols.some((c) => c.name === "remote_account_id"));
+    assert.ok(cols.some((c) => c.name === "remote_account_name"));
+  } finally {
+    migrated.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 
 

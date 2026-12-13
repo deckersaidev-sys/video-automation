@@ -40,6 +40,8 @@ export function openDatabase(dbPath: string, configs: AppConfigs): AppDb {
       provider TEXT NOT NULL,
       account_key TEXT NOT NULL,
       channel_slug TEXT,
+      remote_account_id TEXT NOT NULL DEFAULT '',
+      remote_account_name TEXT NOT NULL DEFAULT '',
       access_token_enc TEXT NOT NULL DEFAULT '',
       refresh_token_enc TEXT NOT NULL DEFAULT '',
       expires_at TEXT,
@@ -203,6 +205,15 @@ export function openDatabase(dbPath: string, configs: AppConfigs): AppDb {
       created_at TEXT NOT NULL
     );
   `);
+
+  const oauthCols = db.prepare(`PRAGMA table_info(oauth_tokens)`).all() as Array<{ name: string }>;
+  const oauthColSet = new Set(oauthCols.map((c) => c.name));
+  if (!oauthColSet.has("remote_account_id")) {
+    db.exec(`ALTER TABLE oauth_tokens ADD COLUMN remote_account_id TEXT NOT NULL DEFAULT '';`);
+  }
+  if (!oauthColSet.has("remote_account_name")) {
+    db.exec(`ALTER TABLE oauth_tokens ADD COLUMN remote_account_name TEXT NOT NULL DEFAULT '';`);
+  }
 
   const now = new Date().toISOString();
 

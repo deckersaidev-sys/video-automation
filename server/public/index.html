@@ -195,6 +195,32 @@
         </div>
         <button id="oauth-check-btn" class="btn btn-secondary" type="button">Check &amp; Refresh Tokens</button>
       </div>
+      <div class="two-col">
+        <article class="card">
+          <h3>Connect Meta: CurioNila Publisher (App <code>2098118924221538</code>)</h3>
+          <p class="panel-desc">Verifies numeric Facebook Page IDs + <code>@curio_nila</code> IG ID via read-only Graph calls and stores encrypted tokens in SQLite without altering Postiz callbacks.</p>
+          <div class="form-row">
+            <input id="meta-token-input" type="password" autocomplete="off" class="text-input grow" placeholder="Paste Meta User Access Token (never saved in browser)" />
+          </div>
+          <div class="form-row">
+            <button id="meta-inspect-btn" type="button" class="btn btn-secondary">1. Verify Pages &amp; Scopes (Read-Only)</button>
+            <button id="meta-connect-btn" type="button" class="btn btn-primary">2. Encrypt &amp; Save Meta Tokens</button>
+          </div>
+          <pre id="meta-connect-result" class="caption-box" hidden></pre>
+        </article>
+        <article class="card">
+          <h3>Connect Threads: <code>@curio3dlab</code> (App <code>2032643564084576</code>)</h3>
+          <p class="panel-desc">Verifies numeric Threads User ID + handle match against <code>@curio3dlab</code> + quota without posting, then stores 60-day encrypted token.</p>
+          <div class="form-row">
+            <input id="threads-token-input" type="password" autocomplete="off" class="text-input grow" placeholder="Paste Threads Long-Lived Access Token" />
+          </div>
+          <div class="form-row">
+            <button id="threads-inspect-btn" type="button" class="btn btn-secondary">1. Verify @curio3dlab &amp; Quota (Read-Only)</button>
+            <button id="threads-connect-btn" type="button" class="btn btn-primary">2. Encrypt &amp; Save Threads Token</button>
+          </div>
+          <pre id="threads-connect-result" class="caption-box" hidden></pre>
+        </article>
+      </div>
       <div id="channels-grid" class="channels-grid"></div>
     </section>
   </main>
