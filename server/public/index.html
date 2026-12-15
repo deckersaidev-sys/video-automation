@@ -333,6 +333,15 @@
           </div>
           <pre id="threads-connect-result" class="caption-box" hidden></pre>
         </article>
+        <article class="card">
+          <h3>Connect shared Bluesky</h3>
+          <p class="panel-desc">For @curio3dlab.bsky.social. Use a Bluesky app password, not your normal password. We verify the account and save the credential encrypted. Connection does not send a post.</p>
+          <form id="bluesky-connect-form">
+            <label>Bluesky app password <input id="bluesky-password-input" type="password" autocomplete="off" required maxlength="19" /></label>
+            <button type="submit" class="btn btn-primary">Verify &amp; connect Bluesky</button>
+          </form>
+          <p id="bluesky-connect-result" class="panel-desc" role="status"></p>
+        </article>
       </div>
       <div id="channels-grid" class="channels-grid"></div>
     </section>
@@ -360,6 +369,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="/app.js?v=vantalume-studio-schedule-bsky-status" type="module"></script>
+  <script src="/app.js?v=vantalume-studio-schedule-bsky-connect" type="module"></script>
 </body>
 </html>

@@ -32,6 +32,8 @@ import { installYouTubeScheduling } from "../services/youtubeScheduling.js";
 import { createYouTubeStatsReader } from "../services/youtubeStats.js";
 import { findNextLegalSlot, validateSlot } from "../services/slotGuard.js";
 
+const sharedBlueskyEndpoint = "https://bsky.social/xrpc/com.atproto.server.createSession";
+
 const JobInputSchema = z.object({
   content_id: z.string().min(2),
   channel_slug: z.string().min(2),
@@ -139,12 +141,13 @@ export function registerApiRoutes(
           if (platform === "bluesky") {
             // The shared Bluesky worker authenticates with server settings, not this OAuth table.
             const configured = Boolean(process.env.BLUESKY_HANDLE?.trim() && process.env.BLUESKY_APP_PASSWORD?.trim());
+            const verified = Boolean(token?.status === "connected" && token.remote_account_id && token.scopes === "verified_app_password");
             return {
               platform,
-              status: configured ? "configured_unverified" : "configuration_missing",
-              remote_account_id: "",
+              status: verified ? "connected" : configured ? "configured_unverified" : "configuration_missing",
+              remote_account_id: verified ? token!.remote_account_id : "",
               shared: Boolean(dest.hub),
-              detail: configured
+              detail: verified ? "The shared account was verified at connection. Bluesky posts text with a YouTube link." : configured
                 ? "Credentials are set on the server; sign-in has not been verified. This is a text and link mirror, not a video upload."
                 : "Configure both the Bluesky handle and a Bluesky app password on the server. This is a text and link mirror, not a video upload.",
             };
@@ -222,7 +225,7 @@ export function registerApiRoutes(
        updated_at = excluded.updated_at`
   );
 
-  app.post("/api/oauth/connect", async (req) => {
+  app.post("/api/oauth/connect", async (req, reply) => {
     const body = z
       .object({
         provider: z.string(),
@@ -236,6 +239,9 @@ export function registerApiRoutes(
         expires_in_seconds: z.number().nullable().optional(),
       })
       .parse(req.body);
+    if (body.provider === "bluesky" || body.account_key === "hub:bluesky") {
+      return reply.code(400).send({ error: "Use the shared Bluesky connection form." });
+    }
     const expIso =
       body.expires_in_seconds === null
         ? null
@@ -616,6 +622,39 @@ export function registerApiRoutes(
       missing,
       permissions: info.permissions,
     };
+  });
+
+  app.post("/api/oauth/bluesky/connect", async (req, reply) => {
+    reply.header("Cache-Control", "no-store");
+    if (!env.studioApiSecret || !env.tokenEncryptionKey || env.dryRun) {
+      return reply.code(503).send({ error: "Live, password-protected Studio with token encryption is required." });
+    }
+    const input = z.object({ app_password: z.string().trim().regex(/^[a-z0-9]{4}(?:-[a-z0-9]{4}){3}$/i) }).strict().safeParse(req.body);
+    if (!input.success) return reply.code(400).send({ error: "Enter a Bluesky app password, not your account password." });
+    const expected = String(configs.channelsFile.shared_hubs.bluesky?.handle || "").trim().toLowerCase().replace(/^@/, "");
+    if (!expected.endsWith(".bsky.social")) return reply.code(503).send({ error: "The shared Bluesky handle is not configured." });
+    try {
+      // Creates a session to verify account identity; no posting or permission changes.
+      const response = await fetch(sharedBlueskyEndpoint, {
+        method: "POST",
+        redirect: "error",
+        signal: AbortSignal.timeout(10000),
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ identifier: expected, password: input.data.app_password }),
+      });
+      if (!response.ok) return reply.code(response.status === 429 ? 429 : 400)
+        .send({ error: "Bluesky could not verify the shared account. Check the app password and try again." });
+      const identity = z.object({ handle: z.string(), did: z.string().regex(/^did:(plc|web):[A-Za-z0-9._:%-]+$/) }).safeParse(await response.json());
+      if (!identity.success || identity.data.handle.toLowerCase() !== expected) {
+        return reply.code(409).send({ error: "The Bluesky session did not match the configured shared account." });
+      }
+      const encrypted = encryptToken(input.data.app_password, env.tokenEncryptionKey);
+      if (!encrypted.startsWith("enc:v1:")) return reply.code(503).send({ error: "Secure storage is unavailable." });
+      upsertOauthToken.run("bluesky", "hub:bluesky", null, identity.data.did, expected, encrypted, "", "", "verified_app_password", new Date().toISOString());
+      return { ok: true, handle: expected };
+    } catch {
+      return reply.code(502).send({ error: "The shared Bluesky account could not be verified or saved. No post was sent." });
+    }
   });
 
   app.post("/api/oauth/threads/connect", async (req, reply) => {

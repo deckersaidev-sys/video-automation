@@ -1766,3 +1766,54 @@ test("Bluesky distinguishes absent server settings from unverified configuration
     fs.rmSync(dir, { force: true, recursive: true });
   }
 });
+
+
+test("Shared Bluesky connection verifies the configured identity and stores only the encrypted app password", async () => {
+  const { db, dir, dbPath, mediaDir } = makeTempEnv();
+  db.close();
+  const { app, db: serverDb } = buildServer({ dbPath, mediaDir, enableCron: false, dryRun: false,
+    studioApiSecret: "test-auth", tokenEncryptionKey: "test-key" });
+  const { app: unsecuredApp } = buildServer({ mediaDir, dbPath: path.join(dir, "unsecured.sqlite"),
+    enableCron: false, dryRun: false, studioApiSecret: "test-auth", tokenEncryptionKey: "" });
+  const originalFetch = globalThis.fetch;
+  const expected = "curio3dlab.bsky.social";
+  const appPassword = "abcd-efgh-ijkl-mnop";
+  let returnedHandle = "wrong.bsky.social";
+  let calls = 0;
+  globalThis.fetch = (async (url: string, opts?: RequestInit) => {
+    calls++;
+    assert.equal(url, "https://bsky.social/xrpc/com.atproto.server.createSession");
+    assert.equal(opts?.method, "POST");
+    assert.equal(opts?.redirect, "error");
+    assert.deepEqual(JSON.parse(String(opts?.body)), { identifier: expected, password: appPassword });
+    return Response.json({ handle: returnedHandle, did: "did:plc:expected", accessJwt: "fake-session-token" });
+  }) as typeof fetch;
+  try {
+    function request(target: typeof app, headers: Record<string, string> = { "x-studio-secret": "test-auth" }) {
+      return target.inject({ method: "POST", url: "/api/oauth/bluesky/connect", headers, payload: { app_password: appPassword } });
+    }
+    assert.equal((await request(app, {})).statusCode, 401);
+    assert.equal((await request(unsecuredApp)).statusCode, 503);
+    assert.equal(calls, 0);
+    assert.equal((await request(app)).statusCode, 409);
+    const token = () => serverDb.prepare("SELECT access_token_enc, status FROM oauth_tokens WHERE account_key = ?").get("hub:bluesky") as {access_token_enc:string;status:string};
+    assert.notEqual(token().status, "connected");
+    returnedHandle = expected;
+    const result = await request(app);
+    assert.equal(result.statusCode, 200);
+    assert.deepEqual(result.json(), { ok: true, handle: expected });
+    assert.equal(result.headers["cache-control"], "no-store");
+    assert.match(token().access_token_enc, /^enc:v1:/);
+    assert.equal(decryptToken(token().access_token_enc, "test-key"), appPassword);
+    const channels = await app.inject({ url: "/api/channels", headers: { "x-studio-secret": "test-auth" } });
+    const bsky = channels.json().channels.find((c: any) => c.slug === "maestro-nilo").destinations.find((d: any) => d.platform === "bluesky");
+    assert.equal(bsky.status, "connected");
+    assert.doesNotMatch(channels.body, /abcd-efgh-ijkl-mnop|fake-session-token/);
+    assert.equal(calls, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+    await app.close();
+    await unsecuredApp.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

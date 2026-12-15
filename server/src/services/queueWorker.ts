@@ -26,15 +26,16 @@ function extractDebateQuestion(caption: string): string {
   return qLine || "";
 }
 
-function getTokenForKey(db: AppDb, key: string, encryptionKey: string): { access?: string; refresh?: string; remoteAccountId?: string } {
+function getTokenForKey(db: AppDb, key: string, encryptionKey: string): { access?: string; refresh?: string; remoteAccountId?: string; verifiedBluesky?: boolean } {
   const row = db
-    .prepare(`SELECT access_token_enc, refresh_token_enc, remote_account_id FROM oauth_tokens WHERE account_key = ?`)
-    .get(key) as { access_token_enc: string; refresh_token_enc: string; remote_account_id?: string } | undefined;
+    .prepare(`SELECT access_token_enc, refresh_token_enc, remote_account_id, scopes, status FROM oauth_tokens WHERE account_key = ?`)
+    .get(key) as { access_token_enc: string; refresh_token_enc: string; remote_account_id?: string; scopes?: string; status?: string } | undefined;
   if (!row) return {};
   return {
     access: row.access_token_enc ? decryptToken(row.access_token_enc, encryptionKey) : undefined,
     refresh: row.refresh_token_enc ? decryptToken(row.refresh_token_enc, encryptionKey) : undefined,
     remoteAccountId: row.remote_account_id || undefined,
+    verifiedBluesky: row.scopes === "verified_app_password" && row.status === "connected" && Boolean(row.remote_account_id && row.access_token_enc?.startsWith("enc:v1:")),
   };
 }
 
@@ -217,7 +218,11 @@ export async function runQueueTick(
           jobIdStr: post.content_id,
         });
       } else if (post.platform === "bluesky") {
+        const shared = post.integration_key === "hub:bluesky" && tokens.verifiedBluesky;
         res = await publishToBluesky({
+          handle: shared && tokens.access ? configs.channelsFile.shared_hubs.bluesky?.handle : undefined,
+          appPassword: shared ? tokens.access : undefined,
+          expectedDid: shared ? tokens.remoteAccountId : undefined,
           caption: post.caption,
           youtubeUrl: ytLiveUrl,
           dryRun: env.dryRun,

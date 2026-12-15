@@ -1593,6 +1593,27 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
+  document.getElementById("bluesky-connect-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const inp = document.getElementById("bluesky-password-input");
+    const status = document.getElementById("bluesky-connect-result");
+    const button = event.currentTarget.querySelector("button");
+    if (button.disabled || !inp.value.trim()) return;
+    button.disabled = true;
+    const appPassword = inp.value.trim();
+    inp.value = "";
+    status.textContent = "Checking the shared account. No post will be sent.";
+    try {
+      const res = await api("/api/oauth/bluesky/connect", { method: "POST", body: { app_password: appPassword } });
+      status.textContent = `Connected @${res.handle}. No post was sent.`;
+      void refreshAll().catch(() => {});
+    } catch (err) {
+      status.textContent = err.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+
   document.getElementById("sg-find-btn").addEventListener("click", async () => {
     const slug = document.getElementById("sg-channel").value;
     const fmt = document.getElementById("sg-format").value;
