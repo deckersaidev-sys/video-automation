@@ -126,9 +126,34 @@
         </div>
       </div>
 
+      <article class="card" aria-labelledby="studio-upload-heading">
+        <h3 id="studio-upload-heading">Schedule a video through Vantalume</h3>
+        <p class="panel-desc">Queues this finished MP4 directly with YouTube. Existing bookings and other platforms are not changed.</p>
+        <form id="native-yt-form">
+          <div class="form-row">
+            <label>Channel <select id="studio-upload-channel" name="channel" class="select-input" required></select></label>
+            <label>Format <select id="native-yt-format" name="format" class="select-input"><option value="short">9:16 Short</option><option value="long">16:9 Long-form</option></select></label>
+            <label>Publish time (UTC) <input id="native-yt-time" type="datetime-local" class="text-input" required /></label>
+          </div>
+          <div class="form-row">
+            <label class="grow">Title <input name="title" class="text-input" required maxlength="100" /></label>
+            <label>Finished MP4 (up to 75 MiB) <input type="file" name="video" accept="video/mp4,.mp4" required /></label>
+          </div>
+          <div class="form-row">
+            <label class="grow">Description <textarea name="description" class="text-input" maxlength="4500" rows="3"></textarea></label>
+            <label>Realistic altered or AI-generated content <select name="synthetic" class="select-input" required><option value="">Choose</option><option value="yes">Yes, disclose on YouTube</option><option value="no">No</option></select></label>
+          </div>
+          <div class="form-row">
+            <label><input name="qa" type="checkbox" value="true" required /> I checked this exact export, title, audience (not made for kids), rights and captions.</label>
+            <button class="btn btn-primary" type="submit" id="native-yt-submit">Schedule through Vantalume</button>
+          </div>
+        </form>
+        <p id="studio-upload-status" class="panel-desc" role="status" aria-live="polite"></p>
+      </article>
+
       <article class="card" aria-labelledby="native-yt-heading">
         <h3 id="native-yt-heading">Confirmed YouTube bookings</h3>
-        <p class="panel-desc">Read-only view of what YouTube has accepted. Schedule or change videos directly in <a href="https://studio.youtube.com/" target="_blank" rel="noopener noreferrer">YouTube Studio</a>. Local Postiz jobs are not confirmations and do not appear here before YouTube accepts them.</p>
+        <p class="panel-desc">This list shows what YouTube has accepted. To change an existing booking, open <a href="https://studio.youtube.com/" target="_blank" rel="noopener noreferrer">YouTube Studio</a>. Local Postiz jobs are not confirmations and do not appear here before YouTube accepts them.</p>
         <div class="form-row">
           <label>Channel <select id="native-yt-channel" class="select-input"><option value="">All channels</option></select></label>
           <button class="btn btn-secondary" type="button" id="native-yt-refresh">Refresh YouTube bookings</button>
@@ -335,6 +360,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="/app.js?v=studio-youtube-calendar-2" type="module"></script>
+  <script src="/app.js?v=vantalume-studio-schedule" type="module"></script>
 </body>
 </html>

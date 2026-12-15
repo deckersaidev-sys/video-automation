@@ -165,7 +165,53 @@ async function loadNativeYouTubeSchedule(force = false) {
   }
 }
 
+function setupVantalumeUpload() {
+  const form = document.getElementById("native-yt-form");
+  const channel = document.getElementById("studio-upload-channel");
+  const status = document.getElementById("studio-upload-status");
+  const submit = document.getElementById("native-yt-submit");
+  let busy = false;
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (busy) return;
+    const slug = channel.value;
+    const data = new FormData(form);
+    const f = data.get("video");
+    const raw = document.getElementById("native-yt-time").value;
+    const when = new Date(raw + "Z");
+    if (!slug || !form.reportValidity() || !Number.isFinite(when.getTime()) || !(f instanceof File) || !f.size || f.size > 75 * 1024 * 1024) {
+      status.textContent = "Choose a valid UTC time and an MP4 up to 75 MiB."; return;
+    }
+    // File last: the backend validates metadata before reading the MP4.
+    data.delete("video");
+    data.append("publish_at", when.toISOString());
+    data.append("video", f);
+    busy = true;
+    submit.disabled = true;
+    channel.disabled = true;
+    status.textContent = "Uploading and verifying on YouTube. Keep Studio open.";
+    try {
+      const result = await api("/api/youtube-schedule", { method:"POST", body:data });
+      const msg = result.verified ? "YouTube confirmed: " + result.title + " on " + result.channel + ", " +
+        result.publish_at.replace("T"," ").slice(0,16) + " UTC. " + (result.warnings || []).join(" ") : result.message;
+      status.textContent = msg;
+      if (result.verified) {
+        form.reset();
+        channel.value = slug;
+      }
+      if (result.verified) void loadNativeYouTubeSchedule(true);
+    } catch (err) {
+      status.textContent = err instanceof TypeError ? "No schedule receipt received. Check the YouTube schedule before retrying." : err.message;
+    } finally {
+      busy = false;
+      submit.disabled = false;
+      channel.disabled = false;
+    }
+  });
+}
+
 function setupNativeYouTubeSchedule() {
+  setupVantalumeUpload();
   document.getElementById("native-yt-channel").addEventListener("change", renderNativeYouTubeSchedule);
   document.getElementById("native-yt-refresh").addEventListener("click", () => void loadNativeYouTubeSchedule(true));
 }
@@ -1288,10 +1334,10 @@ function populateSelects() {
   updateChannelFilter("filter-job-channel");
   updateChannelFilter("filter-calendar-channel");
   const opts = state.channels.map((c) => `<option value="${esc(c.slug)}">${esc(c.brand_name)} (${esc(c.language)})</option>`).join("");
-  for (const id of ["sg-channel", "trend-channel", "native-yt-channel"]) {
+  for (const id of ["sg-channel", "trend-channel", "native-yt-channel", "studio-upload-channel"]) {
     const sel = document.getElementById(id);
     const prev = sel.value;
-    sel.innerHTML = (id === "native-yt-channel" ? '<option value="">All channels</option>' : "") + opts;
+    sel.innerHTML = (id === "native-yt-channel" ? '<option value="">All channels</option>' : id === "studio-upload-channel" ? '<option value="">Choose a channel</option>' : "") + opts;
     if (prev) sel.value = prev;
   }
 }

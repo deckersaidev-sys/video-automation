@@ -3,11 +3,13 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 
-test("The native calendar is read-only, joins channel schedules, and reports incomplete coverage", async () => {
+test("The native calendar keeps confirmed bookings separate from upload, joins channel schedules, and reports incomplete coverage", async () => {
   const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
   assert.match(html, /Confirmed YouTube bookings/);
   assert.match(html, /Vantalume worker queue/);
-  assert.doesNotMatch(html, /native-yt-form|native-yt-submit/);
+  assert.match(html, /Schedule through Vantalume/);
+  assert.match(html, /id="studio-upload-channel"/);
+  assert.match(html, /name="qa"[^>]+required/);
 
   const script = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
   const dom = new Map<string, {value:string; innerHTML:string; textContent:string; hidden:boolean; disabled:boolean}>();
