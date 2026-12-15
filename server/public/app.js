@@ -94,12 +94,12 @@ function renderNativeYouTubeSchedule() {
   const list = document.getElementById("native-yt-list");
   const coverage = document.getElementById("native-yt-coverage");
   const visible = state.channels.filter(c => !channel || c.slug === channel);
-  const results = visible.map(c => ({ name: c.brand_name, ...store.results.get(c.slug) }));
+  const results = visible.map(c => ({ slug:c.slug, name: c.brand_name, ...store.results.get(c.slug) }));
   const ok = results.filter(c => c.data);
   const unavailable = results.filter(c => c.error);
   const limits = ok.filter(c => c.data.capped);
   const dates = ok.map(c => Date.parse(c.data.checked_at)).filter(Number.isFinite);
-  const records = ok.flatMap(c => c.data.videos.map(v => ({ ...v, channel: c.data.channel || c.name })))
+  const records = ok.flatMap(c => c.data.videos.map(v => ({ ...v, channel: c.data.channel || c.name, slug:c.slug })))
     .filter(v => Number.isFinite(Date.parse(v.publish_at)))
     .sort((a,b) => Date.parse(a.publish_at) - Date.parse(b.publish_at) || a.channel.localeCompare(b.channel));
   const checks = ok.length + unavailable.length;
@@ -115,6 +115,12 @@ function renderNativeYouTubeSchedule() {
     ? "<p>Recent upload scan limited to 100 videos on: " + limits.map(c => esc(c.name)).join(", ") + ". Older bookings may be missing.</p>" : "";
   coverage.innerHTML = (missing.length ? "<p>Unavailable channels are not counted as empty.</p><ul>" + missing.join("") + "</ul>" : "") + bounded;
   coverage.hidden = !missing.length && !limits.length;
+  const shareSelect = document.getElementById("native-bluesky-video");
+  const selectOptions = records.filter(v => v.source === "Vantalume" && /^[A-Za-z0-9_-]{11}$/.test(v.remote_id || ""))
+    .map(v => '<option value="' + esc(v.slug + ":" + v.remote_id) + '">' + esc(v.channel + " / " + v.title) + '</option>');
+  const priorShare = shareSelect.value;
+  shareSelect.innerHTML = '<option value="">Choose a Vantalume booking</option>' + selectOptions.join("");
+  if (records.some(v => v.slug + ":" + v.remote_id === priorShare)) shareSelect.value = priorShare;
   const rows = records.map(item => {
     const id = /^[A-Za-z0-9_-]{11}$/.test(item.remote_id || "") ? item.remote_id : "";
     const title = id ? '<a href="https://studio.youtube.com/video/' + id + '/edit" target="_blank" rel="noopener noreferrer">' + esc(item.title) + "</a>" : esc(item.title);
@@ -210,7 +216,54 @@ function setupVantalumeUpload() {
   });
 }
 
+function setupNativeBlueskyShares() {
+  const form = document.getElementById("native-bluesky-form");
+  const status = document.getElementById("native-bluesky-status");
+  const list = document.getElementById("native-bluesky-records");
+  const confirm = document.getElementById("native-bluesky-confirm");
+  async function refresh() {
+    try {
+      const q = await api("/api/youtube-schedule/bluesky", {cache:"no-store"});
+      if (!q.connected) status.textContent = "Connect the verified shared Bluesky account before queuing a share.";
+      list.innerHTML = q.records.map(r => {
+        const id = /^[A-Za-z0-9_-]{11}$/.test(r.remote_id || "") ? r.remote_id : "";
+        const state = { waiting:"Waiting for YouTube to go public", sending:"Sending or awaiting manual verification", posted:"Posted", review_required:"Review before doing anything", cancelled:"Cancelled" }[r.state] || r.state;
+        const opened = typeof r.live_url === "string" && /^https:\/\/bsky\.app\/profile\/[A-Za-z0-9.:%_-]+\/post\/[A-Za-z0-9_-]+$/.test(r.live_url)
+          ? ' <a target="_blank" rel="noopener noreferrer" href="' + esc(r.live_url) + '">View on Bluesky</a>' : "";
+        const cancel = r.state === "waiting" && id ? ' <button type="button" data-cancel-bluesky="' + id + '">Cancel share</button>' : "";
+        return "<li>" + esc(r.title + " — " + state) + opened + cancel + "</li>";
+      }).join("");
+    } catch (err) { status.textContent = err.message; }
+  }
+  document.getElementById("native-bluesky-refresh").addEventListener("click", () => void refresh());
+  document.getElementById("tab-calendar").addEventListener("click", () => void refresh());
+  list.addEventListener("click", async (event) => {
+    const id = event.target.closest("[data-cancel-bluesky]")?.dataset.cancelBluesky;
+    if (!id) return;
+    try {
+      await api("/api/youtube-schedule/bluesky/" + encodeURIComponent(id), {method:"DELETE"});
+      status.textContent = "Share cancelled. The YouTube booking was not changed.";
+      await refresh();
+    } catch (err) { status.textContent = err.message; }
+  });
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = form.querySelector("button");
+    if (button.disabled || !form.reportValidity() || !confirm.checked) return;
+    const [channel, remote_id] = document.getElementById("native-bluesky-video").value.split(":");
+    button.disabled = true;
+    try {
+      await api("/api/youtube-schedule/bluesky", {method:"POST", body:{channel, remote_id, confirm:true}});
+      status.textContent = "Queued. Nothing is posted until YouTube confirms the video is public.";
+      confirm.checked = false;
+      await refresh();
+    } catch (err) { status.textContent = err.message; }
+    finally { button.disabled = false; }
+  });
+}
+
 function setupNativeYouTubeSchedule() {
+  setupNativeBlueskyShares();
   setupVantalumeUpload();
   document.getElementById("native-yt-channel").addEventListener("change", renderNativeYouTubeSchedule);
   document.getElementById("native-yt-refresh").addEventListener("click", () => void loadNativeYouTubeSchedule(true));

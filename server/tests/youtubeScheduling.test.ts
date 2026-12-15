@@ -4,6 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { google } from "googleapis";
+import Fastify from "fastify";
+import { installYouTubeScheduling } from "../src/services/youtubeScheduling.js";
+import { encryptToken } from "../src/services/oauthMonitor.js";
 import { buildServer } from "../src/index.js";
 
 test("Native YouTube scheduling is authenticated, owner-verified, private until the exact date, and never fans out", async t => {
@@ -92,3 +95,64 @@ test("Native YouTube scheduling is authenticated, owner-verified, private until 
   }
 });
 
+
+
+test("Native Bluesky opt-in verifies exact identity, dedupes, and only posts after YouTube confirms public", async () => {
+  const d=fs.mkdtempSync(path.join(os.tmpdir(),"studio-native-bluesky-"));
+  const built=buildServer({dbPath:path.join(d,"db.sqlite"),mediaDir:path.join(d,"media"), studioApiSecret:"test-auth",
+    tokenEncryptionKey:"test-key",enableCron:false,dryRun:false});
+  const { db, configs, env } = built;
+  const shareApp=Fastify();
+  const slug="a-little-forward";
+  const owner=configs.channelsFile.channels[slug].youtube_channel_id!;
+  const when="2030-01-03T18:00:00.000Z";
+  const remoteId="fixtureid01";
+  const did="did:plc:verified";
+  let posts=0;
+  let publicState="private";
+  let actualVideoOwner=owner;
+  const fakeYT = {
+    channels:{list:async()=>({data:{items:[{id:owner,snippet:{title:"A Little Forward"}}]}})},
+    videos:{list:async()=>({data:{items:[{id:remoteId, snippet:{channelId:actualVideoOwner,title:"Kindness in the rain"},
+      status:{privacyStatus:publicState,publishAt:when,uploadStatus:"processed"}}]}})},
+  };
+  const run = installYouTubeScheduling(shareApp,db,configs,env,() => fakeYT as never, async params => {
+    posts++;
+    assert.equal(params.expectedDid,did);
+    assert.equal(params.youtubeUrl,"https://youtu.be/"+remoteId);
+    assert.equal(params.appPassword,"mock-password");
+    return {ok:true,liveUrl:"https://bsky.app/profile/curio3dlab.bsky.social/post/confirmed"};
+  });
+  db.prepare("UPDATE oauth_tokens SET status='connected',remote_account_id=?,access_token_enc='test' WHERE account_key=?")
+    .run(owner,slug+":youtube");
+  db.prepare("UPDATE oauth_tokens SET provider='bluesky',status='connected',remote_account_id=?,remote_account_name='curio3dlab.bsky.social',scopes='verified_app_password',access_token_enc=? WHERE account_key='hub:bluesky'")
+    .run(did,encryptToken("mock-password","test-key"));
+  db.prepare("INSERT INTO youtube_native_schedule(channel_slug,title,format,publish_at,publish_day,video_sha,state,remote_id,created_at) VALUES(?,?,?,?,?,?,'scheduled',?,?)")
+    .run(slug,"Kindness in the rain","short",when,when.slice(0,10),"native-hash",remoteId,when);
+  const route="/api/youtube-schedule/bluesky";
+  const submit=(patch:Record<string,unknown>={})=>shareApp.inject({method:"POST",url:route,payload:{channel:slug,remote_id:remoteId,confirm:true,...patch}});
+  try {
+    assert.equal((await submit({confirm:false})).statusCode,400);
+    assert.equal((await submit({channel:"maestro-nilo"})).statusCode,404);
+    actualVideoOwner="UCaaaaaaaaaaaaaaaaaaaaaa";
+    assert.equal((await submit()).statusCode,409);
+    actualVideoOwner=owner;
+    const queued=await submit();
+    assert.equal(queued.statusCode,201,queued.body);
+    assert.equal((await submit()).statusCode,409);
+    await run(new Date("2030-01-03T17:56:00Z"));
+    await run(new Date("2030-01-03T18:01:00Z"));
+    assert.equal(posts,0);
+    publicState="public";
+    actualVideoOwner="UCaaaaaaaaaaaaaaaaaaaaaa";
+    await run(new Date("2030-01-03T18:12:00Z"));
+    assert.equal(posts,0);
+    actualVideoOwner=owner;
+    await Promise.all([run(new Date("2030-01-03T18:23:00Z")), run(new Date("2030-01-03T18:23:00Z"))]);
+    await run(new Date("2030-01-03T18:39:00Z"));
+    assert.equal(posts,1);
+    const q=await shareApp.inject({url:route});
+    assert.equal(q.json().records[0].state,"posted");
+    assert.equal((await shareApp.inject({method:"DELETE",url:route+"/"+remoteId})).statusCode,409);
+  } finally {await shareApp.close(); await built.app.close(); fs.rmSync(d,{force:true,recursive:true});}
+});

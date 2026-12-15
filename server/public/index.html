@@ -163,6 +163,19 @@
         <div id="native-yt-list" class="table-wrap"></div>
       </article>
 
+      <article class="card" aria-labelledby="native-bluesky-heading">
+        <h3 id="native-bluesky-heading">Share a booked video to Bluesky</h3>
+        <p class="panel-desc">The shared @curio3dlab.bsky.social account will post the title and YouTube link once YouTube confirms the video is public. No new video upload is made.</p>
+        <form id="native-bluesky-form">
+          <label>Vantalume booking <select id="native-bluesky-video" class="select-input" required></select></label>
+          <label><input id="native-bluesky-confirm" type="checkbox" required /> Share this video on the shared Bluesky account after it is public.</label>
+          <button class="btn btn-primary" type="submit">Queue Bluesky share</button>
+        </form>
+        <button class="btn btn-secondary" id="native-bluesky-refresh" type="button">Refresh Bluesky queue</button>
+        <p class="panel-desc" id="native-bluesky-status" role="status"></p>
+        <ul id="native-bluesky-records"></ul>
+      </article>
+
       <article class="card slot-tester">
         <h3>Slot Guard Validator</h3>
         <div class="form-row">
@@ -369,6 +382,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="/app.js?v=vantalume-studio-schedule-bsky-connect" type="module"></script>
+  <script src="/app.js?v=vantalume-studio-native-bluesky" type="module"></script>
 </body>
 </html>

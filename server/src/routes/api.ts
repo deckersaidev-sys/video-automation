@@ -69,7 +69,7 @@ export function registerApiRoutes(
   configs: AppConfigs,
   env: EnvConfig,
   options: { r2StorageClient?: R2StorageClient | null; scanYouTubeAnalytics?: ReturnType<typeof createYouTubeAnalyticsCollector> } = {}
-): void {
+): ReturnType<typeof installYouTubeScheduling> {
   const scanYouTubeAnalytics = options.scanYouTubeAnalytics ?? createYouTubeAnalyticsCollector(db, configs, env);
   // Timing-safe shared secret guard across /api routes when STUDIO_API_SECRET is configured
   app.addHook("onRequest", async (req, reply) => {
@@ -122,7 +122,7 @@ export function registerApiRoutes(
     return { global_pause: getGlobalPause(db) };
   });
 
-  installYouTubeScheduling(app, db, configs, env);
+  const runBlueskyShares = installYouTubeScheduling(app, db, configs, env);
 
   app.get("/api/channels", async () => {
     const channels = db.prepare(`SELECT * FROM channels ORDER BY brand_name ASC`).all() as Array<any>;
@@ -1315,6 +1315,7 @@ export function registerApiRoutes(
       },
       { maxPostsPerTick: 2 }
     );
+    await runBlueskyShares().catch(() => app.log.warn("Native Bluesky share scan failed"));
     const oauth = await checkAndRefreshTokens(db, {
       encryptionKey: env.tokenEncryptionKey,
       webhookUrl: env.alertWebhookUrl,
@@ -1390,5 +1391,5 @@ export function registerApiRoutes(
     }
     return res;
   });
+  return runBlueskyShares;
 }
-

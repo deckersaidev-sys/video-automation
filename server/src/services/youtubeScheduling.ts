@@ -12,6 +12,7 @@ import type { AppConfigs, EnvConfig } from "../config.js";
 import { getGlobalPause, type AppDb } from "../db/database.js";
 import { validateSlot } from "./slotGuard.js";
 import { decryptToken } from "./oauthMonitor.js";
+import { publishToBluesky } from "./publishers/bluesky.js";
 
 const maxBytes = 75 * 1024 * 1024;
 const opts = { timeout: 8500, retry: false };
@@ -44,11 +45,27 @@ function getClient(token: Row, env: EnvConfig): YT {
 }
 
 export function installYouTubeScheduling(app: FastifyInstance, db: AppDb, configs: AppConfigs, env: EnvConfig,
-  client: (token: Row, env: EnvConfig) => YT = getClient) {
+  client: (token: Row, env: EnvConfig) => YT = getClient, postShare = publishToBluesky) {
   db.exec("CREATE TABLE IF NOT EXISTS youtube_native_schedule (" +
     "id INTEGER PRIMARY KEY, channel_slug TEXT NOT NULL REFERENCES channels(slug), title TEXT NOT NULL, format TEXT NOT NULL," +
     "publish_at TEXT NOT NULL, publish_day TEXT NOT NULL, video_sha TEXT NOT NULL, state TEXT NOT NULL, remote_id TEXT, created_at TEXT NOT NULL," +
     "UNIQUE(channel_slug,video_sha), UNIQUE(channel_slug,publish_day))");
+  db.exec(`CREATE TABLE IF NOT EXISTS youtube_native_bluesky_shares (
+    remote_id TEXT PRIMARY KEY, native_id INTEGER NOT NULL UNIQUE REFERENCES youtube_native_schedule(id),
+    channel_slug TEXT NOT NULL, channel_id TEXT NOT NULL, bluesky_did TEXT NOT NULL,
+    publish_at TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'waiting', checked_at TEXT, live_url TEXT
+  )`);
+  type Share = { remote_id:string; native_id:number; channel_slug:string; channel_id:string;
+    bluesky_did:string; publish_at:string; state:string; checked_at:string|null; live_url:string|null };
+  type BskyToken = { remote_account_id:string; remote_account_name:string; access_token_enc:string };
+  const sharedHandle = () => String(configs.channelsFile.shared_hubs.bluesky?.handle || "").trim().toLowerCase().replace(/^@/, "");
+  function sharedToken() {
+    const r = db.prepare(`SELECT remote_account_id,remote_account_name,access_token_enc FROM oauth_tokens
+      WHERE account_key='hub:bluesky' AND provider='bluesky' AND status='connected' AND scopes='verified_app_password'`).get() as BskyToken | undefined;
+    return r?.access_token_enc.startsWith("enc:v1:") && r.remote_account_id.startsWith("did:")
+      && r.remote_account_name.toLowerCase() === sharedHandle() ? r : undefined;
+  }
+  const shares = db.prepare("SELECT * FROM youtube_native_bluesky_shares WHERE remote_id=?");
   const owners = db.prepare("SELECT remote_account_id,access_token_enc,refresh_token_enc,expires_at FROM oauth_tokens " +
     "WHERE provider='youtube' AND account_key=? AND status IN ('connected','expiring_soon')");
   const pending = db.prepare("SELECT id,channel_slug,title,format,publish_at,state,remote_id,created_at FROM youtube_native_schedule WHERE channel_slug=? ORDER BY id DESC LIMIT 40");
@@ -107,6 +124,102 @@ export function installYouTubeScheduling(app: FastifyInstance, db: AppDb, config
     if (error instanceof ExpectedError) return reply.code(error.status).send({error:error.message});
     return reply.code(502).send({error:"Could not verify the channel or read its schedule from YouTube. Nothing was scheduled by this check."});
   };
+
+  app.get("/api/youtube-schedule/bluesky", async (_req, reply) => {
+    reply.header("Cache-Control", "private, no-store");
+    if (!env.studioApiSecret) return reply.code(503).send({error:"Studio authentication is required."});
+    const records = db.prepare(`SELECT s.remote_id,s.channel_slug,s.publish_at,s.state,s.checked_at,s.live_url,n.title
+      FROM youtube_native_bluesky_shares s JOIN youtube_native_schedule n ON n.id=s.native_id
+      ORDER BY s.publish_at DESC LIMIT 100`).all();
+    return { handle: sharedHandle(), connected: Boolean(sharedToken()), records };
+  });
+
+  app.post("/api/youtube-schedule/bluesky", async (req, reply) => {
+    reply.header("Cache-Control", "private, no-store");
+    if (!env.studioApiSecret || !env.tokenEncryptionKey || env.dryRun) return reply.code(503).send({error:"Live, authenticated Studio with token encryption is required."});
+    const input = z.object({ remote_id:z.string().regex(idPattern), channel:z.string().min(1).max(80), confirm:z.literal(true) }).strict().safeParse(req.body);
+    if (!input.success) return reply.code(400).send({error:"Select a confirmed native booking and explicitly confirm the shared Bluesky destination."});
+    const { remote_id, channel } = input.data;
+    const token = sharedToken();
+    if (!token) return reply.code(409).send({error:"Connect the verified shared Bluesky account first."});
+    const n = db.prepare("SELECT * FROM youtube_native_schedule WHERE remote_id=? AND channel_slug=? AND state IN ('scheduled','published')")
+      .get(remote_id,channel) as LedgerRow | undefined;
+    if (!n) return reply.code(404).send({error:"No confirmed Vantalume booking matches that channel and video."});
+    const legacy = db.prepare(`SELECT 1 FROM scheduled_posts yt JOIN scheduled_posts bs ON yt.job_id=bs.job_id
+      WHERE yt.platform='youtube' AND yt.remote_post_id=? AND bs.platform='bluesky'`).get(remote_id);
+    if (legacy || shares.get(remote_id)) return reply.code(409).send({error:"A Studio Bluesky share for this video already exists. Check its status instead."});
+    try {
+      checkPause(channel);
+      const o = await owner(channel);
+      const result = await o.yt.videos.list({part:["snippet","status"],id:[remote_id]},opts);
+      const v = result.data.items?.[0];
+      if (result.data.items?.length !== 1 || v?.id !== remote_id || v.snippet?.channelId !== o.connectedId ||
+          !(v.status?.privacyStatus === "public" || exactStatus(v,n.publish_at))) {
+        return reply.code(409).send({error:"YouTube could not confirm this exact video and booking."});
+      }
+      const currentToken = sharedToken();
+      if (currentToken?.remote_account_id !== token.remote_account_id) return reply.code(409).send({error:"Shared Bluesky identity changed. Review and try again."});
+      checkPause(channel);
+      const inserted = db.prepare(`INSERT OR IGNORE INTO youtube_native_bluesky_shares
+        (remote_id,native_id,channel_slug,channel_id,bluesky_did,publish_at) VALUES (?,?,?,?,?,?)`)
+        .run(remote_id,n.id,channel,o.connectedId,token.remote_account_id,n.publish_at);
+      if (!inserted.changes) return reply.code(409).send({error:"A share for this video already exists."});
+      return reply.code(201).send({ state:"waiting", remote_id, channel, handle:sharedHandle(), publish_no_earlier_than:n.publish_at });
+    } catch (err) { return sendError(err,reply); }
+  });
+
+  app.delete("/api/youtube-schedule/bluesky/:id", async (req, reply) => {
+    reply.header("Cache-Control", "private, no-store");
+    if (!env.studioApiSecret) return reply.code(503).send({error:"Studio authentication is required."});
+    const id = (req.params as {id:string}).id;
+    if (!idPattern.test(id)) return reply.code(400).send({error:"Invalid video ID."});
+    const out = db.prepare("UPDATE youtube_native_bluesky_shares SET state='cancelled' WHERE remote_id=? AND state='waiting'").run(id);
+    if (!out.changes) return reply.code(409).send({error:"Only shares that have not started can be cancelled."});
+    return {state:"cancelled"};
+  });
+
+  async function runBlueskyShares(now = new Date()) {
+    if (env.dryRun || !env.studioApiSecret || !env.tokenEncryptionKey || getGlobalPause(db)) return;
+    const token = sharedToken();
+    if (!token) return;
+    const today = now.toISOString();
+    const ago = new Date(now.getTime()-10*60_000).toISOString();
+    // A stale sending row is intentionally never replayed: the remote result may be ambiguous.
+    // Count prior claims to avoid a burst when cron triggers overlap.
+    const claim = db.prepare(`UPDATE youtube_native_bluesky_shares SET state='sending',checked_at=?
+      WHERE remote_id=? AND state='waiting' AND NOT EXISTS(
+        SELECT 1 FROM youtube_native_bluesky_shares WHERE state IN ('sending','posted','review_required') AND checked_at>?)`);
+    const candidates = db.prepare(`SELECT s.* FROM youtube_native_bluesky_shares s JOIN channels c ON c.slug=s.channel_slug
+      WHERE s.state='waiting' AND c.paused=0 AND s.publish_at<=? AND (s.checked_at IS NULL OR s.checked_at<=?)
+      ORDER BY s.publish_at LIMIT 4`).all(today,ago) as Share[];
+    for (const s of candidates) {
+      db.prepare("UPDATE youtube_native_bluesky_shares SET checked_at=? WHERE remote_id=? AND state='waiting'").run(today,s.remote_id);
+      const update = db.prepare("UPDATE youtube_native_bluesky_shares SET state=?,live_url=? WHERE remote_id=? AND state=?");
+      if (token.remote_account_id !== s.bluesky_did) { update.run("review_required",null,s.remote_id,"waiting"); continue; }
+      try {
+        const o = await owner(s.channel_slug);
+        if (o.connectedId !== s.channel_id) { update.run("review_required",null,s.remote_id,"waiting"); continue; }
+        const result = await o.yt.videos.list({part:["snippet","status"],id:[s.remote_id]},opts);
+        const v = result.data.items?.[0];
+        if (result.data.items?.length !== 1 || v?.id !== s.remote_id || v.snippet?.channelId !== s.channel_id ||
+            v.status?.privacyStatus !== "public" || v.status?.uploadStatus !== "processed") {
+          if (Date.parse(s.publish_at) < now.getTime()-48*60*60_000) update.run("review_required",null,s.remote_id,"waiting");
+          continue;
+        }
+        checkPause(s.channel_slug);
+        const current = sharedToken();
+        if (current?.remote_account_id !== s.bluesky_did) continue;
+        const appPassword = decryptToken(current.access_token_enc,env.tokenEncryptionKey);
+        if (!claim.run(today,s.remote_id,ago).changes) return;
+        try {
+          const out = await postShare({handle:sharedHandle(),appPassword,expectedDid:s.bluesky_did,
+            caption:v.snippet?.title || o.name, youtubeUrl:`https://youtu.be/${s.remote_id}`, dryRun:false, jobIdStr:s.remote_id});
+          update.run(out.ok && out.liveUrl ? "posted" : "review_required",out.ok ? out.liveUrl || null : null,s.remote_id,"sending");
+        } catch { update.run("review_required",null,s.remote_id,"sending"); }
+        return;
+      } catch { /* Read-only checks can try again on the next eligible tick. */ }
+    }
+  }
 
   app.get("/api/youtube-schedule", async (req,reply) => {
     reply.header("Cache-Control","private, no-store");
@@ -225,5 +338,5 @@ export function installYouTubeScheduling(app: FastifyInstance, db: AppDb, config
       if (tmp) await rm(tmp,{recursive:true,force:true}).catch(()=>{});
     }
   });
+  return runBlueskyShares;
 }
-

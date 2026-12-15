@@ -63,7 +63,7 @@ export function buildServer(
   });
 
   const scanYouTubeAnalytics = createYouTubeAnalyticsCollector(db, configs, env);
-  registerApiRoutes(app, db, configs, env, { r2StorageClient: overrides.r2StorageClient, scanYouTubeAnalytics });
+  const runBlueskyShares = registerApiRoutes(app, db, configs, env, { r2StorageClient: overrides.r2StorageClient, scanYouTubeAnalytics });
 
   const tasks: cron.ScheduledTask[] = [];
   const enableCron = overrides.enableCron ?? env.enableInternalCron;
@@ -76,6 +76,7 @@ export function buildServer(
   if (enableCron) {
     tasks.push(
       cron.schedule("*/5 * * * *", () => {
+        void runBlueskyShares().catch(() => console.warn("Native Bluesky share scan failed"));
         void runQueueTick(db, configs, {
           mediaDir: env.mediaDir,
           dryRun: env.dryRun,
