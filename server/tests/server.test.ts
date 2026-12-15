@@ -1734,3 +1734,35 @@ test("Dashboard serves R2 quota meter (read-only) and R2 status/preview routes r
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+
+test("Bluesky distinguishes absent server settings from unverified configuration without leaking credentials", async () => {
+  const { db, dir, dbPath, mediaDir } = makeTempEnv();
+  db.close();
+  const oldHandle = process.env.BLUESKY_HANDLE;
+  const oldPassword = process.env.BLUESKY_APP_PASSWORD;
+  const { app } = buildServer({ dbPath, mediaDir, enableCron: false, studioApiSecret: "test-auth" });
+  async function status() {
+    const res = await app.inject({ method: "GET", url: "/api/channels", headers: { "x-studio-secret": "test-auth" } });
+    assert.equal(res.statusCode, 200);
+    assert.doesNotMatch(res.body, /fixture-app-password|fixture-handle/);
+    return res.json().channels.find((c: any) => c.slug === "maestro-nilo").destinations.find((d: any) => d.platform === "bluesky");
+  }
+  try {
+    delete process.env.BLUESKY_HANDLE;
+    delete process.env.BLUESKY_APP_PASSWORD;
+    assert.equal((await status()).status, "configuration_missing");
+    process.env.BLUESKY_HANDLE = "fixture-handle.bsky.social";
+    assert.equal((await status()).status, "configuration_missing");
+    process.env.BLUESKY_APP_PASSWORD = "fixture-app-password";
+    const configured = await status();
+    assert.equal(configured.status, "configured_unverified");
+    assert.equal(configured.shared, true);
+    assert.match(configured.detail, /not a video upload/);
+  } finally {
+    if (oldHandle === undefined) delete process.env.BLUESKY_HANDLE; else process.env.BLUESKY_HANDLE = oldHandle;
+    if (oldPassword === undefined) delete process.env.BLUESKY_APP_PASSWORD; else process.env.BLUESKY_APP_PASSWORD = oldPassword;
+    await app.close();
+    fs.rmSync(dir, { force: true, recursive: true });
+  }
+});

@@ -1247,8 +1247,8 @@ function renderChannels() {
         .map((t) => {
           const cls = t.status === "connected" ? "status-ok" : t.status === "manual" ? "" : "status-warn";
           const idTag = t.remote_account_id ? ` [${t.remote_account_id}]` : "";
-          const label = { not_connected: "not connected", manual: "manual upload", expiring_soon: "expiring soon", connected: "connected" }[t.status] || t.status;
-          return `<span class="status-tag ${cls}">${esc(t.platform)}: ${esc(label)}${esc(idTag)}${t.shared ? " (shared)" : ""}</span>`;
+          const label = { not_connected: "not connected", manual: "manual upload", expiring_soon: "expiring soon", connected: "connected", configured_unverified: "configured, not verified", configuration_missing: "server configuration missing" }[t.status] || t.status;
+          return `<span class="status-tag ${cls}"${t.detail ? ` title="${esc(t.detail)}"` : ""}>${esc(t.platform)}: ${esc(label)}${esc(idTag)}${t.shared ? " (shared)" : ""}</span>`;
         })
         .join("");
 

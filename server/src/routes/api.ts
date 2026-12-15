@@ -136,6 +136,19 @@ export function registerApiRoutes(
           const dest = raw as { mode?: string; hub?: string; token_key?: string };
           const key = resolveDestinationAccountKey(c.slug, platform, dest);
           const token = tokens.find(t => t.provider === platform && t.account_key === key);
+          if (platform === "bluesky") {
+            // The shared Bluesky worker authenticates with server settings, not this OAuth table.
+            const configured = Boolean(process.env.BLUESKY_HANDLE?.trim() && process.env.BLUESKY_APP_PASSWORD?.trim());
+            return {
+              platform,
+              status: configured ? "configured_unverified" : "configuration_missing",
+              remote_account_id: "",
+              shared: Boolean(dest.hub),
+              detail: configured
+                ? "Credentials are set on the server; sign-in has not been verified. This is a text and link mirror, not a video upload."
+                : "Configure both the Bluesky handle and a Bluesky app password on the server. This is a text and link mirror, not a video upload.",
+            };
+          }
           const status = platform === "tiktok" || dest.mode?.startsWith("manual") ? "manual" : token?.status || "not_connected";
           return { platform, status, remote_account_id: token?.remote_account_id || "", shared: Boolean(dest.hub) };
         });
